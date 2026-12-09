@@ -1,6 +1,6 @@
 # Section 4 — Panel/App Protocol and State Contract
 
-**Status:** v1.0 candidate; pending final enum and table review  
+**Status:** v1.0; frozen protocol contract  
 **Platform:** Android, minimum API 24  
 **Scope:** The panel may request an app to enter OFF. It cannot remotely restore an app. Restoration requires a deliberate, validated launcher launch.
 
@@ -141,7 +141,7 @@ Conditions for the first four primary statuses are:
 | Primary status | Condition |
 |---|---|
 | UNSUPPORTED_SCHEMA | storage_result = UNSUPPORTED_SCHEMA; this applies only when the GateRecord schema is unsupported. |
-| STATE_UNAVAILABLE | storage_result = UNAVAILABLE, so the current gate state cannot be reliably read or initialized. |
+| STATE_UNAVAILABLE | storage_result = UNAVAILABLE, so the current gate state cannot be reliably read or initialized. Panel text: “Restart the device, or update the app, then try again.” |
 | IDENTITY_CHANGED_ORDERING_UNCONFIRMED | journal_aligned = false. This can result from identity mismatch, journal repair, or repeated reservation failures; the label does not assert that identity changed. |
 | UNFAMILIAR_INSTALLATION_ID | A non-provisional response presents an installation_id different from the panel's pinned identity and correlated REPORT_STATE verification has not yet confirmed/adopted it. |
 
@@ -171,12 +171,14 @@ INFORMATIONAL is non-blocking. WARNING remains visible until receipt or retentio
 
 Reachability is a separate indicator, never a primary-status rank:
 
-- REACHABLE: at least one authoritative, non-provisional acknowledgement has been accepted for this installation. A provisional acknowledgement, an ordering-unconfirmed response, or a diagnostic response without authoritative acceptance does not establish REACHABLE.
-- NO_RESPONSE_YET: a command is pending its response.
-- NO_RESPONSE: the app has previously produced an accepted acknowledgement but is not currently responding.
-- NEVER_REPORTED: no authoritative, non-provisional acknowledgement has ever been accepted. A first query with no reply leaves this value unchanged. Provisional acknowledgements and diagnostic-only responses do not clear it.
+- REACHABLE: at least one valid, correlated protocol response has been received from the app, whether authoritative, provisional or ordering-unconfirmed.
+- NO_RESPONSE_YET: a command is pending its response and no response to that command has arrived yet.
+- NO_RESPONSE: the app has previously produced a valid response but is not currently responding.
+- NEVER_REPORTED: no valid response has ever been received. A first query with no reply leaves this value unchanged. Any valid response, including a provisional or ordering-unconfirmed response, clears NEVER_REPORTED.
 
-When reachability is not REACHABLE, show the primary status as Last known, with its confirmation time only if an authoritative state was previously accepted. NO_RESPONSE is not used for an app that has never reported. REACHABLE and NEVER_REPORTED are mutually exclusive.
+Authority is a separate indicator and must not be inferred from reachability. It has exactly these values: AUTHORITATIVE (the response is eligible to establish/update identity and ordering under the rules in 4.12), PROVISIONAL (ack_sequence is null and ack_sequence_durable = false), and ORDERING_UNCONFIRMED (the gate is readable but journal_aligned = false). A response may be REACHABLE while its authority is PROVISIONAL or ORDERING_UNCONFIRMED. REACHABLE and NEVER_REPORTED are mutually exclusive.
+
+When the current query receives no response, show the primary status as Last reported only if a valid response was previously received; include its response time and the separate authority indicator. Do not describe a non-authoritative persisted_state as confirmed. NO_RESPONSE is not used for an app that has never reported.
 
 ## 4.8 Persisted records and storage layout
 
@@ -185,7 +187,7 @@ All records use atomic replacement, integrity validation and an explicit schema 
 - control-state/: GateRecord, AckJournal, PanelBindingRecord.
 - initialization-state/: initialization sentinel only.
 
-The backup configuration must explicitly exclude both control-state/ and initialization-state/. Configure the rules appropriate to the app's targetSdkVersion: for targetSdkVersion 30 and lower, use the legacy fullBackupContent rules; for targetSdkVersion 31 and higher, use dataExtractionRules for cloud backup and device-to-device transfer. Keep the exclusions explicit in every applicable rules file, and do not assume excluding one directory excludes the other. The second-device restore test verifies both are absent after restore.
+The backup configuration must explicitly exclude both control-state/ and initialization-state/. For targetSdkVersion 30 and lower, use the legacy fullBackupContent rules. For targetSdkVersion 31 and higher, declare both the legacy fullBackupContent rules and dataExtractionRules: fullBackupContent covers backup/restore behavior on API 24–30 devices, while dataExtractionRules governs cloud backup and device-to-device transfer on API 31 and higher. Keep both directory exclusions explicit in every applicable rules file; do not assume excluding one directory excludes the other. The second-device restore test must verify both directories are absent after restore, including when the target-31+ app is restored on an API 24–30 device.
 
 The GateRecord includes at least: schema version, integrity checksum, installation_id, persisted_state, state_revision, last_transition_id, last_state_change_at, off_callback_pending, cleanup_pending, restore_pending, pending recovery event ID, recovery result, recovery severity, recovery creation time, and any durable receipt/expiry metadata required to enforce the rules in 4.13 and 4.16.
 
@@ -216,7 +218,7 @@ If the new journal cannot be created, initialization remains incomplete: close t
 A valid record must pass integrity validation and have a supported schema version.
 
 - **Unsupported GateRecord:** do not interpret, overwrite or migrate it. Report storage_result = UNSUPPORTED_SCHEMA; do not perform a recovery action. The recovery matrix row is GateRecord unsupported + any sentinel state => recovery_result = NONE.
-- **Unsupported AckJournal:** leave it untouched. Do not issue durable acknowledgements; set ack_sequence_durable = false and journal_aligned = false while the gate remains readable. Do not run journal-loss reset, because that path deletes the journal.
+- **Unsupported AckJournal:** leave it untouched. When the GateRecord is valid and readable, retain its persisted_state and report storage_result = AVAILABLE, journal_aligned = false, ack_sequence = null and ack_sequence_durable = false. Do not issue durable acknowledgements, close the runtime gate solely because of the unsupported journal, or run journal-loss reset. If the GateRecord is missing or corrupt and recovery requires replacing/deleting the journal, follow the recovery-matrix abort rule in 4.11: leave the unsupported journal untouched and report storage_result = UNAVAILABLE because recovery cannot safely proceed.
 - **Unsupported sentinel:** use a valid supported gate as-is. Do not rebuild the sentinel and do not create SENTINEL_REBUILT_FROM_VALID_GATE.
 - **Unsupported PanelBindingRecord:** treat the app as unbound for receipt checks, but do not overwrite the binding. Rebinding and receipt processing are unavailable until a compatible version runs. A pending alarm therefore cannot be cleared in this state.
 
@@ -251,11 +253,11 @@ For every recovery path that creates a new installation identity, stale-journal 
 
 The GateRecord identity is authoritative when a supported journal exists but carries a different installation_id: rebuild that journal against the GateRecord ID, without changing the GateRecord identity or creating a recovery event. Do not issue durable acknowledgements until the journal matches the GateRecord. A readable gate with an unaligned journal reports storage_result = AVAILABLE, journal_aligned = false; the panel may display persisted_state as confirmed but must not adopt installation_id, state_revision or ack_sequence from that response as authoritative ordering.
 
-A missing or corrupt journal while the GateRecord itself is valid is a journal-loss recovery, not an ordinary same-identity rebuild. Inspect the journal schema before any deletion. If unsupported, leave it untouched, do not reset the GateRecord identity, keep the runtime gate closed and report storage_result = UNAVAILABLE until a compatible app version runs. Otherwise delete the stale/corrupt journal first where present; atomically replace the GateRecord identity with a new installation_id and reset state_revision to zero while preserving NORMAL/OFF and the durable pending flags; record IDENTITY_RESET_AFTER_JOURNAL_LOSS with WARNING severity; then create a fresh journal for the new GateRecord identity. Do not issue durable acknowledgements until the new journal matches. If the GateRecord update succeeds but journal creation does not, the gate remains readable, storage_result = AVAILABLE and journal_aligned = false; finish journal creation on a later process start/query. Once aligned, the panel must verify the unfamiliar identity before adopting its ordering.
+A missing or corrupt journal while the GateRecord itself is valid is a journal-loss recovery, not an ordinary same-identity rebuild. Inspect the journal schema before any deletion. An unsupported journal is handled as specified in 4.10: leave it untouched, preserve the readable GateRecord state, report storage_result = AVAILABLE and journal_aligned = false, and do not reset the GateRecord identity or close the runtime gate solely for this reason. For a genuinely missing or corrupt (and not unsupported) journal, delete the stale/corrupt journal first where present; atomically replace the GateRecord identity with a new installation_id and reset state_revision to zero while preserving NORMAL/OFF and the durable pending flags; record IDENTITY_RESET_AFTER_JOURNAL_LOSS with WARNING severity; then create a fresh journal for the new GateRecord identity. Do not issue durable acknowledgements until the new journal matches. If the GateRecord update succeeds but journal creation does not, the gate remains readable, storage_result = AVAILABLE and journal_aligned = false; finish journal creation on a later process start/query. Once aligned, the panel must verify the unfamiliar identity before adopting its ordering.
 
 For either path, a successful rebuild against the current GateRecord identity makes journal_aligned true without an additional identity change. A journal identity mismatch alone does not trigger IDENTITY_RESET_AFTER_JOURNAL_LOSS; actual journal absence/corruption does.
 
-The operation waits up to 500 ms for a durable journal reservation before falling back to a provisional acknowledgement. If the reservation becomes durable within that wait, use its sequence. Otherwise return a provisional acknowledgement (ack_sequence = null, ack_sequence_durable = false). A reservation failure with otherwise aligned readable metadata leaves journal_aligned true. Count reservation-write failures per process: a successful reservation resets the counter; the counter is not persisted. After two consecutive reservation-write failures in one process, set journal_aligned = false. Recovery uses the same rebuild/alignment path without minting a new installation ID because the gate and journal identities still match.
+The operation waits up to 500 ms for a durable journal reservation before falling back to a provisional acknowledgement. If the reservation becomes durable within that wait, use its sequence. Otherwise return a provisional acknowledgement (ack_sequence = null, ack_sequence_durable = false). A reservation failure with otherwise aligned readable metadata leaves journal_aligned true. Count reservation-write failures per process: a successful reservation resets the counter; the counter is not persisted. After two consecutive reservation-write failures in one process, set journal_aligned = false. Recovery uses the same rebuild/alignment path without minting a new installation ID because the gate and journal identities still match. This 500 ms reservation wait is the sole normative definition of the wait; other sections only reference it.
 
 Acknowledgement ordering is based on (installation_id, state_revision, ack_sequence). Revisions and sequences are comparable only within the same installation ID. Device timestamps are display-only. The panel pins the accepted identity and ignores delayed responses from prior identities. An unfamiliar identity requires a correlated REPORT_STATE verification before adoption. A provisional acknowledgement never establishes or changes authoritative identity, revision or sequence.
 
@@ -309,7 +311,7 @@ A separate five-second minimum interval between unsolicited sends is a flood gua
 
 TURN_OFF closes the in-memory gate immediately, before storage work. The initial state write has a 500 ms budget. If storage is unavailable, bounded read retries use a 250 ms timeout per read attempt and retry at elapsed times of approximately 100 ms, 500 ms and 2,000 ms from the start of the retry cycle. The cycle has a hard 2.6-second wall-clock ceiling; the 2,000 ms attempt must complete or time out within that ceiling. The retry cycle runs in parallel with the app callback and library cleanup. The callback and cleanup do not read or write the GateRecord and do not hold the serialized GateRecord coordinator lock. The coordinator serializes record mutations but must not block cleanup behind a read-retry operation.
 
-The callback has a hard one-second deadline and is cancelled at that deadline. Library cleanup has a two-second budget. Activity closure has a 500 ms budget and follows cleanup. Only the final state/flag persistence waits for the storage outcome. Journal sequence reservation starts early and runs in parallel with the operation; the final response stage budgets up to 500 ms for the final write and up to 500 ms for journal reservation/ack dispatch.
+The callback has a hard one-second deadline and is cancelled at that deadline. Library cleanup has a two-second budget. Activity closure has a 500 ms budget and follows cleanup. Only the final state/flag persistence waits for the storage outcome. Journal sequence reservation starts early and runs in parallel with the operation. The 500 ms reservation wait is defined in 4.12; the final response stage budgets up to 500 ms for the final write and uses the result of that reservation wait for acknowledgement dispatch.
 
 Worst-case target:
 0.5 s initial attempt + max(2.6 s retry ceiling, 1.0 s callback + 2.0 s cleanup + 0.5 s activity closure) + 1.0 s final persistence/journal/ack stage = 5.0 s.
@@ -319,7 +321,7 @@ If retry succeeds and finds a missing or corrupt gate, perform the applicable OF
 
 A repeated TURN_OFF after an earlier failed write must retry persistence even if the in-memory latch is already closed. On success, clear the latch only after durable OFF is confirmed. If the record is already OFF, the command is idempotently successful, but pending flags are still reported and cleanup is re-triggered when cleanup_pending = true. An idempotent OFF with pending cleanup reports cleanup_result = INCOMPLETE, not NOT_REQUIRED.
 
-Before sending TURN_OFF, the panel may display app-specific consequence warnings supplied by each app through manifest metadata/string resources. This metadata is descriptive only and does not alter command semantics. Cleanup and callbacks are bounded. Cleanup runs over registered library-managed resources; default concurrency is eight operations. App callback work must not depend on resources the library releases. OFF foreground behavior shows the library-owned OFF screen only on an unqualified launch of an OFF app. It explains that the user must launch from the launcher to restore; if storage is unavailable it gives the storage-specific recovery message. Closing the OFF screen finishes/removes its task. The OFF screen is excluded from the gate.
+Before sending TURN_OFF, the panel may display app-specific consequence warnings supplied by each app through manifest metadata/string resources. This metadata is descriptive only and does not alter command semantics. Cleanup and callbacks are bounded. Cleanup runs over registered library-managed resources; default concurrency is eight operations. App callback work must not depend on resources the library releases. OFF foreground behavior shows the library-owned OFF screen only on an unqualified launch of an OFF app. It explains that the user must launch from the launcher to restore; if storage is unavailable it gives the generic recovery message: “Restart the device, or update this app, then try again.” If the device-side OFF screen has a more specific cause (such as an unsupported initialization sentinel), it retains the specific “update, do not reinstall” instruction defined in 4.11. Closing the OFF screen finishes/removes its task. The OFF screen is excluded from the gate.
 
 Restore occurs only after GateLaunchValidator validates a deliberate launcher launch. The validator checks ACTION_MAIN, CATEGORY_LAUNCHER, that the resolved component is the app's expected launcher activity component, absence of unexpected extras, savedInstanceState == null, and FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY as one signal rather than sole proof. Notification and widget intents use distinct actions. A one-time in-memory ValidatedUserLaunch token is constructible only by the validator and is invalidated on use or process death. Restoration writes NORMAL first; if that write fails, the app remains OFF and shows the OFF screen. onRestored() failure or timeout leaves restore_pending = true; retry is non-blocking on a later process start. A failed restore report remains pending until a later successful restore transition or a later validated launcher launch that successfully completes restoration. It is not tied to a command ID.
 
@@ -329,7 +331,7 @@ The durable pending flags are the source of truth for incomplete work. Startup r
 
 A pending flag is cleared only after its work succeeds and the flag-clear write is durable. If that write fails, the flag remains true and the corresponding panel condition remains active. persistence_result does not describe these flag writes; the operation-specific result remains INCOMPLETE or FAILED as applicable.
 
-Recovery-event expiry is checked at process start and on every REPORT_STATE query. Expiry clears only the pending event fields and does not alter operating state or identity. The panel refresh requirements in 4.15 cover apps that were inactive during the retention interval.
+Recovery-event expiry is checked at process start and on every REPORT_STATE query. Expiry clears only the pending event fields and does not alter operating state or identity. The panel refresh requirements in 4.14 cover apps that were inactive during the retention interval.
 
 ## 4.17 Ordering, timeout and rate limits
 
@@ -337,4 +339,4 @@ Apply the ordering and identity-adoption rules in 4.12; this section introduces 
 
 The panel command timeout is 15 seconds. While waiting, reachability is NO_RESPONSE_YET; on timeout it becomes NO_RESPONSE if the app has reported before, otherwise it remains NEVER_REPORTED. A late valid acknowledgement is processed normally and replaces the pending reachability indicator. Do not automatically resend; manual retry creates a new command ID.
 
-Journal initialization, block reservation, lazy reservation and early reservation timing are defined in 4.8 and 4.15. This section introduces no additional journal-reservation semantics.
+Journal initialization and lazy reservation are defined in 4.8; the 500 ms durable-reservation wait is defined in 4.12. This section introduces no additional journal-reservation semantics.
