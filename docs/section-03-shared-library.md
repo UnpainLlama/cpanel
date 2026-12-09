@@ -297,6 +297,17 @@ The public result types are projections of Section 4's response contract:
 
 No Section 3 API may add a command, persisted operating state, response kind, result enum or restore path that is absent from Section 4.
 
+
+### Protocol vocabulary and reporting boundary
+
+The library receiver handles exactly the two panel commands defined in Section 4.2: `TURN_OFF` and `REPORT_STATE`. It does not implement or accept a remote restore command. A `REPORT_STATE` may carry the optional `recovery_receipt_id`; the library processes it only under the binding and receipt rules in Section 4.5 and 4.13. Query-time writes are limited to the cases listed in Section 4.14.
+
+The library must use Section 4's exact response kinds and field/result vocabulary, including `COMMAND_ACK`, `STATE_REPORT`, `UNSOLICITED_STATE`, `COMMAND_REJECTION`, `QUERY_REJECTION`, `persisted_state`, `storage_result`, `journal_aligned`, `persistence_result`, `callback_result`, `cleanup_result`, the three durable pending flags and the recovery/receipt fields. In particular, storage outcomes remain `AVAILABLE`, `UNAVAILABLE` or `UNSUPPORTED_SCHEMA`; the library must not map unsupported records to ordinary corruption or invent a fourth storage result. `NOT_ESTABLISHED` is a panel-derived authority value for unavailable or unsupported storage, not a value written into GateRecord or sent as an app-generated authority claim.
+
+Authority and reachability are panel-derived indicators, not additional persisted app states. The panel derives authority as one of `AUTHORITATIVE`, `PROVISIONAL`, `ORDERING_UNCONFIRMED` or `NOT_ESTABLISHED` using the precedence in Section 4.7. The library supplies the underlying response fields, including `storage_result`, `journal_aligned` and `ack_sequence_durable`; it must not collapse these facts into a single Boolean. Reachability is also panel-local and follows the latest-request/valid-unsolicited rules in Section 4.7 and the 15-second command and query timeouts in Section 4.17.
+
+A readable state in a non-authoritative response is not a confirmed state. The panel displays it as “Last reported”; the library must not add wording or a convenience API that implies a provisional, ordering-unconfirmed or not-established result is confirmed OFF or NORMAL.
+
 ## 3.15 Static analysis and runtime validation
 
 The shared-library distribution must include lint/static-analysis checks for the following integration violations:
