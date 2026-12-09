@@ -1,10 +1,10 @@
 # Section 4 — Panel/App Protocol and State Contract
 
-**Status:** v1.0; frozen protocol contract  
+**Status:** v1.0.1 errata applied; protocol contract unchanged  
 **Platform:** Android, minimum API 24  
 **Scope:** The panel may request an app to enter OFF. It cannot remotely restore an app. Restoration requires a deliberate, validated launcher launch.
 
-This section is the normative protocol contract. Sections 2, 3 and 7 must use the names, state rules and field semantics defined here. A field or enum must not be renamed in another section.
+This section is the normative protocol contract. Sections 2, 3 and 7 must use the names, state rules and field semantics defined here. A field or enum must not be renamed in another section. The protocol version is protocol_version = 1 for all commands and responses defined here; implementations must reject unsupported protocol versions using rejection_reason = UNSUPPORTED_PROTOCOL.
 
 ## 4.1 Roles and invariants
 
@@ -46,6 +46,7 @@ Unknown commands, unsupported protocol versions, and invalid payloads are reject
 - recovery_result: NONE, FRESH_INSTALL_INITIALIZED, INITIALIZATION_INTERRUPTED_RECOVERED_OFF, GATE_CORRUPTION_RECOVERED_OFF, GATE_MISSING_WITH_SENTINEL_RECOVERED_OFF, SENTINEL_REBUILT_FROM_VALID_GATE, IDENTITY_RESET_AFTER_JOURNAL_LOSS.
 - recovery_severity: INFORMATIONAL, WARNING, ALARM.
 - reachability is panel-local: REACHABLE, NO_RESPONSE_YET, NO_RESPONSE, NEVER_REPORTED.
+- authority is panel-derived for operational responses: AUTHORITATIVE, PROVISIONAL, ORDERING_UNCONFIRMED, NOT_ESTABLISHED.
 
 ### Result types exposed by the shared library
 
@@ -142,8 +143,10 @@ Conditions for the first four primary statuses are:
 |---|---|
 | UNSUPPORTED_SCHEMA | storage_result = UNSUPPORTED_SCHEMA; this applies only when the GateRecord schema is unsupported. |
 | STATE_UNAVAILABLE | storage_result = UNAVAILABLE, so the current gate state cannot be reliably read or initialized. Panel text: “Restart the device, or update the app, then try again.” |
-| IDENTITY_CHANGED_ORDERING_UNCONFIRMED | journal_aligned = false. This can result from identity mismatch, journal repair, or repeated reservation failures; the label does not assert that identity changed. |
-| UNFAMILIAR_INSTALLATION_ID | A non-provisional response presents an installation_id different from the panel's pinned identity and correlated REPORT_STATE verification has not yet confirmed/adopted it. |
+| IDENTITY_CHANGED_ORDERING_UNCONFIRMED | authority = ORDERING_UNCONFIRMED (equivalent to a readable gate with journal_aligned = false). This can result from identity mismatch, journal repair, or repeated reservation failures; the label does not assert that identity changed. It clears only after a later valid response establishes journal alignment and is AUTHORITATIVE; there is no manual override. |
+| UNFAMILIAR_INSTALLATION_ID | An AUTHORITATIVE response presents an installation_id different from the panel's pinned identity and correlated REPORT_STATE verification has not yet confirmed/adopted it. PROVISIONAL, ORDERING_UNCONFIRMED and NOT_ESTABLISHED responses cannot trigger identity adoption. |
+
+Rank 10, Confirmed OFF or NORMAL, applies only when the latest accepted operational response has authority = AUTHORITATIVE. If the latest response is non-authoritative, display its state only as Last reported, never as confirmed OFF or NORMAL.
 
 Incomplete conditions are keyed only to durable flags:
 
@@ -171,12 +174,14 @@ INFORMATIONAL is non-blocking. WARNING remains visible until receipt or retentio
 
 Reachability is a separate indicator, never a primary-status rank:
 
-- REACHABLE: at least one valid, correlated protocol response has been received from the app, whether authoritative, provisional or ordering-unconfirmed.
-- NO_RESPONSE_YET: a command is pending its response and no response to that command has arrived yet.
-- NO_RESPONSE: the app has previously produced a valid response but is not currently responding.
-- NEVER_REPORTED: no valid response has ever been received. A first query with no reply leaves this value unchanged. Any valid response, including a provisional or ordering-unconfirmed response, clears NEVER_REPORTED.
+- REACHABLE: the latest solicited request (TURN_OFF or REPORT_STATE) has received its valid correlated response; when no request is pending, a valid UNSOLICITED_STATE received from the app also makes it REACHABLE.
+- NO_RESPONSE_YET: a solicited request is pending and its correlated response has not yet arrived.
+- NO_RESPONSE: the latest solicited request timed out without a valid correlated response, or the app has not produced a valid unsolicited response since the last completed request. It is used only if the app has previously produced any valid protocol response.
+- NEVER_REPORTED: no valid protocol response has ever been received. A valid correlated response or a valid UNSOLICITED_STATE clears NEVER_REPORTED. An unsolicited report does not satisfy a currently pending solicited request.
 
-Authority is a separate indicator and must not be inferred from reachability. For operational responses, it has exactly these mutually exclusive values, evaluated in this order: ORDERING_UNCONFIRMED when the gate is readable and journal_aligned = false; otherwise PROVISIONAL when ack_sequence_durable = false; otherwise AUTHORITATIVE when storage_result = AVAILABLE, journal_aligned = true and ack_sequence_durable = true. AUTHORITATIVE means the response is eligible to establish/update identity and ordering under the verification and adoption rules in 4.12; it does not bypass those rules. ORDERING_UNCONFIRMED takes precedence over PROVISIONAL when both conditions would otherwise apply. A response may be REACHABLE while its authority is PROVISIONAL or ORDERING_UNCONFIRMED. A valid correlated rejection response establishes reachability but carries no state authority and does not change the last operational authority indicator. REACHABLE and NEVER_REPORTED are mutually exclusive.
+A valid correlated response must match the pending command_id or query_id and pass envelope, package and protocol validation. A valid UNSOLICITED_STATE has response_kind = UNSOLICITED_STATE, valid required envelope fields, the expected app_package and supported protocol_version; it is not required to carry a command_id or query_id.
+
+Authority is a separate indicator and must not be inferred from reachability. For operational responses, it has exactly these mutually exclusive values, evaluated in this order: NOT_ESTABLISHED when storage_result is UNAVAILABLE or UNSUPPORTED_SCHEMA; otherwise ORDERING_UNCONFIRMED when the gate is readable and journal_aligned = false; otherwise PROVISIONAL when ack_sequence_durable = false; otherwise AUTHORITATIVE when storage_result = AVAILABLE, journal_aligned = true and ack_sequence_durable = true. NOT_ESTABLISHED means the response cannot establish a trustworthy readable gate state or ordering. ORDERING_UNCONFIRMED takes precedence over PROVISIONAL when both conditions would otherwise apply. AUTHORITATIVE means the response is eligible to establish/update identity and ordering under the verification and adoption rules in 4.12; it does not bypass those rules. A response may be REACHABLE while its authority is PROVISIONAL, ORDERING_UNCONFIRMED or NOT_ESTABLISHED. A valid correlated rejection response establishes reachability but carries no state authority and does not change the last operational authority indicator. REACHABLE and NEVER_REPORTED are mutually exclusive.
 
 When the current query receives no response, show the primary status as Last reported only if a valid response was previously received; include its response time and the separate authority indicator. Do not describe a non-authoritative persisted_state as confirmed. NO_RESPONSE is not used for an app that has never reported.
 
@@ -217,7 +222,7 @@ If the new journal cannot be created, initialization remains incomplete: close t
 
 A valid record must pass integrity validation and have a supported schema version.
 
-- **Unsupported GateRecord:** do not interpret, overwrite or migrate it. Report storage_result = UNSUPPORTED_SCHEMA; do not perform a recovery action. The recovery matrix row is GateRecord unsupported + any sentinel state => recovery_result = NONE.
+- **Unsupported GateRecord:** do not interpret, overwrite or migrate it. Report storage_result = UNSUPPORTED_SCHEMA; do not perform a recovery action. Keep the runtime gate closed and show the OFF-screen message: “This app's stored gate format is newer than this app version. Update this app to continue; do not reinstall.” The recovery matrix row is GateRecord unsupported + any sentinel state => recovery_result = NONE.
 - **Unsupported AckJournal:** leave it untouched. When the GateRecord is valid and readable, retain its persisted_state and report storage_result = AVAILABLE, journal_aligned = false, ack_sequence = null and ack_sequence_durable = false. Do not issue durable acknowledgements, close the runtime gate solely because of the unsupported journal, or run journal-loss reset. If the GateRecord is missing or corrupt and recovery requires replacing/deleting the journal, follow the recovery-matrix abort rule in 4.11: leave the unsupported journal untouched and report storage_result = UNAVAILABLE because recovery cannot safely proceed.
 - **Unsupported sentinel:** use a valid supported gate as-is. Do not rebuild the sentinel and do not create SENTINEL_REBUILT_FROM_VALID_GATE.
 - **Unsupported PanelBindingRecord:** treat the app as unbound for receipt checks, but do not overwrite the binding. Rebinding and receipt processing are unavailable until a compatible version runs. A pending alarm therefore cannot be cleared in this state.
@@ -251,7 +256,7 @@ For every recovery path that creates a new installation identity, stale-journal 
 
 ## 4.12 Journal alignment, identity and acknowledgement ordering
 
-The GateRecord identity is authoritative when a supported journal exists but carries a different installation_id: rebuild that journal against the GateRecord ID, without changing the GateRecord identity or creating a recovery event. Do not issue durable acknowledgements until the journal matches the GateRecord. A readable gate with an unaligned journal reports storage_result = AVAILABLE, journal_aligned = false; the panel may display persisted_state as confirmed but must not adopt installation_id, state_revision or ack_sequence from that response as authoritative ordering.
+The GateRecord identity is authoritative when a supported journal exists but carries a different installation_id: rebuild that journal against the GateRecord ID, without changing the GateRecord identity or creating a recovery event. Do not issue durable acknowledgements until the journal matches the GateRecord. A readable gate with an unaligned journal reports storage_result = AVAILABLE, journal_aligned = false; the panel may display persisted_state only as Last reported, not as confirmed, and must not adopt installation_id, state_revision or ack_sequence from that response as authoritative ordering.
 
 A missing or corrupt journal while the GateRecord itself is valid is a journal-loss recovery, not an ordinary same-identity rebuild. Inspect the journal schema before any deletion. An unsupported journal is handled as specified in 4.10: leave it untouched, preserve the readable GateRecord state, report storage_result = AVAILABLE and journal_aligned = false, and do not reset the GateRecord identity or close the runtime gate solely for this reason. For a genuinely missing or corrupt (and not unsupported) journal, delete the stale/corrupt journal first where present; atomically replace the GateRecord identity with a new installation_id and reset state_revision to zero while preserving NORMAL/OFF and the durable pending flags; record IDENTITY_RESET_AFTER_JOURNAL_LOSS with WARNING severity; then create a fresh journal for the new GateRecord identity. Do not issue durable acknowledgements until the new journal matches. If the GateRecord update succeeds but journal creation does not, the gate remains readable, storage_result = AVAILABLE and journal_aligned = false; finish journal creation on a later process start/query. Once aligned, the panel must verify the unfamiliar identity before adopting its ordering.
 
@@ -337,6 +342,18 @@ Recovery-event expiry is checked at process start and on every REPORT_STATE quer
 
 Apply the ordering and identity-adoption rules in 4.12; this section introduces no additional ordering semantics. The verification-query rate limit and its interaction with scheduled refreshes are defined once in 4.14.
 
-The panel command timeout is 15 seconds. While waiting, reachability is NO_RESPONSE_YET; on timeout it becomes NO_RESPONSE if the app has reported before, otherwise it remains NEVER_REPORTED. A late valid acknowledgement is processed normally and replaces the pending reachability indicator. Do not automatically resend; manual retry creates a new command ID.
+The panel command timeout and REPORT_STATE query timeout are both 15 seconds, measured from dispatch. While either request is pending, reachability is NO_RESPONSE_YET unless a valid response to that request has already arrived. On timeout, it becomes NO_RESPONSE if the app has ever produced a valid protocol response, otherwise it remains NEVER_REPORTED. A late valid correlated response is processed normally and updates reachability to REACHABLE when it answers the latest request; an unsolicited report does not cancel a pending request timeout. Do not automatically resend; manual retry creates a new command_id or query_id.
 
 Journal initialization and lazy reservation are defined in 4.8; the 500 ms durable-reservation wait is defined in 4.12. This section introduces no additional journal-reservation semantics.
+
+## 4.18 v1.0.1 errata, known limitations and change log
+
+### Known limitations
+
+- If the acknowledgement journal remains unwritable or unsupported, the panel cannot establish authoritative ordering. It continues to show the readable app state as Last reported with authority = ORDERING_UNCONFIRMED (or NOT_ESTABLISHED when storage_result is unavailable/unsupported). IDENTITY_CHANGED_ORDERING_UNCONFIRMED remains active until a later valid response establishes alignment and is AUTHORITATIVE. There is no manual override; provisional responses must never adopt installation identity or ordering.
+- Reachability indicates response delivery, not state authority. A REACHABLE app can still have PROVISIONAL, ORDERING_UNCONFIRMED or NOT_ESTABLISHED authority.
+
+### Change log
+
+- **v1.0:** Frozen protocol contract.
+- **v1.0.1:** Errata only. Clarified confirmed-state display and authority precedence; added NOT_ESTABLISHED; made reachability describe the latest request response and included valid unsolicited reports in first-response history; applied the 15-second timeout to REPORT_STATE; restored the unsupported-GateRecord OFF-screen update instruction; declared protocol_version = 1; and documented the ordering-unconfirmed exit condition and limitation. No command semantics, persisted state model or recovery design changed.
