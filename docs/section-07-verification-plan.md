@@ -1,0 +1,278 @@
+# Section 7 — Verification Plan and Acceptance Criteria
+
+**Status:** Draft 0.1 — test plan defined; execution evidence not yet available  
+**Platform:** Android, minimum API 24  
+**Normative references:** Section 3 — Shared Library and App Integration Contract; Section 4 — Panel/App Protocol and State Contract
+
+This section defines how the panel, shared library and participating replacement apps are verified. It is a test specification, not evidence that tests have passed. Test cases must be executed against the implementation and on physical Android devices before the relevant release is accepted.
+
+Section 4 remains authoritative for command/response fields, enum values, state ordering, authority, reachability, storage semantics and timing limits. Section 3 remains authoritative for app integration, library ownership, gate enforcement, callback behavior, alarm registration and validated restoration. Section 7 defines tests and acceptance evidence only; it must not introduce new runtime behavior or relax either contract.
+
+## 7.1 Test strategy and evidence rules
+
+Verification is performed at four levels:
+
+1. **Unit tests:** deterministic tests for pure state logic, validators, record codecs, ordering, registries and retry/coalescing decisions.
+2. **Android instrumentation tests:** tests on an Android runtime for lifecycle ordering, application components, permissions, PendingIntent/AlarmManager behavior, WorkManager, activities, tasks and storage.
+3. **Panel/app integration tests:** tests with separately installed, correctly signed panel and participating app packages, including negative authorization and protocol-corruption cases.
+4. **Physical-device tests:** tests on actual devices for reboot, force-stop/process death, Direct Boot, backup/restore, device transfer, OEM behavior and measured timing.
+
+Use deterministic clocks, injectable storage failures, controllable callback completion and explicit crash points in unit/instrumentation environments. Do not simulate a physical-device acceptance result with a mock. A simulated result and a physical-device result must be recorded separately.
+
+Each executed test records:
+
+- Test ID and contract subsection.
+- App/library/panel build identifiers and source commit.
+- Device manufacturer/model, Android release/API level, targetSdkVersion and relevant OEM configuration.
+- Preconditions and exact action sequence.
+- Expected result and observed result.
+- Wall-clock and monotonic timing measurements where timing is relevant.
+- Logs/diagnostics with secrets and personal data removed.
+- Evidence artifact references (test report, log, screenshot or recording).
+- Outcome: PASS, FAIL, BLOCKED or NOT_APPLICABLE, with a reason for the latter two.
+
+A test is PASS only when the observable result matches every stated acceptance condition. A timeout, missing log, ambiguous status or unavailable test fixture is not a pass.
+
+### 7.1.1 Global invariants checked by every relevant group
+
+- Persisted operating state has exactly two values: NORMAL and OFF. UNKNOWN is a reporting value for unreadable/unestablished storage, not a third persisted operating state.
+- A process-local closed execution gate is not equivalent to confirmed persisted OFF.
+- The panel can request OFF but cannot remotely restore NORMAL.
+- Only a deliberate, validated launcher launch can initiate restoration.
+- Every managed background entry point checks the effective gate immediately before app work executes.
+- Non-authoritative protocol responses cannot be displayed as confirmed OFF or NORMAL.
+- A non-authoritative but readable state is displayed as Last reported.
+- Reachability and authority remain separate indicators.
+- An unsupported GateRecord is never overwritten, migrated or treated as ordinary corruption.
+- Pending-work flags remain set until the work and the corresponding flag-clear write both succeed durably.
+- No test may rely on process self-termination as the mechanism that enforces OFF.
+
+## 7.2 Integration and packaging
+
+**Purpose:** prove that each app is actually wired to the shared library and that Android enforces the intended package boundary.
+
+| Test ID | Scenario | Required result |
+|---|---|---|
+| INT-01 | Participating app Application inheritance | The concrete Application extends the library base Application. Gate initialization runs after super.attachBaseContext() and before attachBaseContext() returns. |
+| INT-02 | ContentProvider startup ordering | A provider initialized before Application.onCreate() observes the initialized gate view. It cannot perform background work when the gate is closed or initialization is uncertain. |
+| INT-03 | Merged manifest inspection | The merged manifest contains the required receiver, signature-level permission declaration/use, expected exported/protection settings and launcher metadata. |
+| INT-04 | Signature permission positive case | A correctly signed panel can send the package-targeted commands and receive permitted responses. |
+| INT-05 | Signature permission negative case | An app signed with a different key cannot invoke the protected receiver. Rejection occurs at the Android permission boundary, before app-level protocol handling. No app-generated UNAUTHORIZED_SENDER rejection is expected. |
+| INT-06 | Package targeting and discovery | Commands are explicitly targeted to the intended package. The panel can discover installed participating apps under Android package-visibility rules. |
+| INT-07 | Single-process inspection | No participating app component, SDK component or WorkManager configuration declares or starts a secondary process. Static and runtime checks detect a deliberate violation. |
+| INT-08 | App without a custom Application | The build/lint checks reject an app that does not extend the library base Application. |
+| INT-09 | App update manifest merge | A normal build and an update build retain the required library components and do not accidentally remove or weaken their permission protection. |
+
+**Acceptance:** every participating app passes the positive integration tests and the negative permission/process checks. A source manifest inspection alone is insufficient; INT-03 and INT-09 use the final merged manifest from the packaged APK.
+
+## 7.3 Initialization and persisted-record recovery
+
+**Purpose:** verify the device-protected record layout, five-step initialization, per-record schema behavior and Section 4.11 recovery matrix.
+
+| Test ID | Scenario | Required result |
+|---|---|---|
+| INIT-01 | Fresh installation | The five initialization steps complete in the prescribed order. The initial GateRecord is NORMAL at revision zero and shares its installation_id with AckJournal. No authoritative acknowledgement is issued before initialization completes. |
+| INIT-02 | Process death after each initialization step | Restart follows the INITIALIZING/INITIALIZED rules. A valid GateRecord is preserved where required; a missing GateRecord with INITIALIZING produces a new installation identity and OFF recovery. No stale identity is reused. |
+| INIT-03 | Valid GateRecord with missing/corrupt sentinel | GateRecord state and identity are preserved; the sentinel is rebuilt using its two-phase write and the appropriate informational recovery event is reported. |
+| INIT-04 | Unsupported sentinel with valid GateRecord | GateRecord is used as specified; unsupported sentinel bytes remain untouched and no sentinel-rebuild event is emitted. |
+| INIT-05 | Missing or corrupt GateRecord | The matrix produces the prescribed OFF recovery for each sentinel condition. Any required stale supported journal deletion precedes identity regeneration. |
+| INIT-06 | Unsupported GateRecord | Record bytes remain unchanged. No migration, overwrite or recovery occurs. Gate remains closed and the specific update-required OFF screen is shown. |
+| INIT-07 | Unreadable GateRecord/storage | Gate remains closed. No fabricated NORMAL/OFF confirmation or authoritative identity/order update is produced. Storage-unavailable reporting follows Section 4. |
+| INIT-08 | Unsupported AckJournal with valid GateRecord | Journal remains untouched. GateRecord state remains readable; journal_aligned is false and durable acknowledgement sequence is unavailable. The runtime gate is not closed solely due to this condition. |
+| INIT-09 | Missing/corrupt AckJournal | Journal-loss recovery and installation identity reset follow Section 4.12. The old identity is not used for durable acknowledgements after reset. |
+| INIT-10 | Unsupported PanelBindingRecord | Record remains untouched. The app is treated as unbound; rebind and receipt processing are unavailable until a compatible version runs. |
+| INIT-11 | AlarmRegistry missing/corrupt/identity mismatch | Registry is rebuilt empty only when GateRecord is valid and supported. GateRecord identity and state do not change. If OFF, cleanup remains incomplete until complete alarm inventory reconciliation. |
+| INIT-12 | Unsupported AlarmRegistry | Record remains untouched. Alarm adapter refuses registry-backed scheduling/cancellation. storage_result and journal authority are not changed by this auxiliary-record problem. If OFF, cleanup remains pending and alarm deliveries remain gated. |
+| INIT-13 | Atomic replacement interruption | Inject process death and write failures before, during and after record replacement. A partially written record is never accepted as valid; recovery follows the corresponding record rules. |
+| INIT-14 | Direct Boot | With credential-protected storage unavailable, the library can read the device-protected gate and enforces OFF before protected components execute. |
+| INIT-15 | Backup exclusion | GateRecord, AckJournal, PanelBindingRecord, AlarmRegistry and initialization sentinel are absent after cloud restore and device-to-device transfer. |
+
+**Acceptance:** every GateRecord/sentinel combination in Section 4.11 is covered. Record-level compatibility tests verify bytes before and after the operation to prove unsupported records were left untouched. INIT-15 must be run on actual supported Android backup/restore paths, not only by inspecting XML rules.
+
+## 7.4 OFF enforcement and managed background work
+
+**Purpose:** demonstrate that every supported background entry point is blocked while OFF and that cleanup is safe, bounded and retryable.
+
+| Test ID | Scenario | Required result |
+|---|---|---|
+| OFF-01 | WorkManager work queued before OFF | Library-tagged work is cancelled as specified. A worker that is nevertheless invoked checks the gate before app code and exits without re-enqueueing. |
+| OFF-02 | WorkManager work running during OFF | Cooperative cancellation is requested. The worker stops app work at its safe cancellation point and cannot schedule a continuation while OFF. |
+| OFF-03 | WorkManager restart/reschedule while OFF | Restarted or rescheduled workers hit the gate before app logic and do not create additional work. |
+| OFF-04 | AlarmManager registration | AlarmRegistry entry is durably written before scheduling. A registry-write failure prevents scheduling. Stable identities reproduce the same cancellation token after process death. |
+| OFF-05 | AlarmManager OFF cancellation | Registered alarms are cancelled. Entries are removed only after successful cancellation. Repeated cancellation is harmless. |
+| OFF-06 | AlarmManager interruption | Kill the process after platform cancellation but before registry update. Retry repeats cancellation and eventually durably clears the registry and pending flag. |
+| OFF-07 | AlarmRegistry unavailable/unsupported | No untracked alarm is scheduled. While OFF, alarm delivery cannot run or reschedule app work; cleanup remains incomplete until supported reconciliation can occur. |
+| OFF-08 | Started/bound services | Service entry and restart paths check the gate before app code. OFF prevents ordinary service work. |
+| OFF-09 | Manifest and dynamic receivers | Receivers check the gate before app logic or follow-up scheduling. Delivery while OFF exits without app work. |
+| OFF-10 | JobScheduler or other app scheduler | Any supported adapter gates execution. Direct unsupported use is detected by lint and rejected from the integration baseline. |
+| OFF-11 | Widget and ongoing notification work | Refresh/update work and notification-maintenance code do not execute while OFF. A widget or notification action does not restore NORMAL. |
+| OFF-12 | Content observers, retry loops and wake locks | Registered observers/retry triggers are disabled or gated; no new app work or wake-lock activity begins while OFF. |
+| OFF-13 | App callback failure/timeout | Failure or timeout is represented by the defined callback result; off_callback_pending remains durable until callback completion and flag-clear persistence both succeed. |
+| OFF-14 | Cleanup failure/timeout | cleanup_pending remains true; cleanup_result is INCOMPLETE; later startup/command retry repeats cleanup safely. |
+| OFF-15 | Activity registry empty/non-empty | OFF closes all registered activities and removes the app task within the time budget. An empty registry is handled without error. No process-kill API is called. |
+| OFF-16 | Third-party SDK bypass | Known SDK work that cannot be routed through the library is documented as a limitation or disabled/adapted. The test must not claim the library controls unwrapped SDK processes. |
+
+**Acceptance:** while OFF, no test-managed entry point invokes app background logic or schedules replacement work. A callback/cleanup failure remains visible through the durable pending flags. The test report distinguishes successful cancellation from a delivery that was merely blocked by the runtime gate.
+
+## 7.5 Launcher validation and restoration
+
+**Purpose:** prove that only a deliberate launcher launch restores the app and that failed NORMAL persistence never opens the gate.
+
+| Test ID | Scenario | Required result |
+|---|---|---|
+| RES-01 | Valid launcher intent | ACTION_MAIN, CATEGORY_LAUNCHER, expected launcher component, no unexpected extras and savedInstanceState == null produce a one-time ValidatedUserLaunch token. |
+| RES-02 | Notification launch | Notification action is rejected as a restoration path. Persisted state remains OFF and foreground entry is blocked. |
+| RES-03 | Widget launch | Widget action is rejected as a restoration path. Persisted state remains OFF. |
+| RES-04 | Deep link or arbitrary explicit intent | Does not qualify as launcher restoration. |
+| RES-05 | Recents/history signal alone | FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY alone does not validate restoration. |
+| RES-06 | Unexpected extras/component mismatch | Validator rejects the launch; no NORMAL write occurs. |
+| RES-07 | Token one-time use | First valid consumption is accepted; reuse is rejected and performs no second state transition. |
+| RES-08 | Token/process death | A token issued before process death cannot be reused after restart. A new deliberate launcher launch is required. |
+| RES-09 | NORMAL persistence failure | Gate remains closed, persisted state is not reported as confirmed NORMAL, and the OFF screen appears even though launch validation passed. |
+| RES-10 | Storage unavailable/unsupported during launch | No restore occurs. Gate remains closed and the appropriate storage/schema-specific OFF screen appears. |
+| RES-11 | Restore callback fails after NORMAL persistence | Persisted state is NORMAL; restore_pending remains true; app foreground may proceed; panel shows incomplete restoration rather than confirmed completion. |
+| RES-12 | Restore callback timeout and retry | Callback is cancelled at the deadline, restore_pending remains true and a later startup retries without blocking ordinary startup. |
+| RES-13 | App update while OFF | MY_PACKAGE_REPLACED preserves OFF and does not schedule background work. |
+| RES-14 | Uninstall/reinstall | Old records are not restored. A fresh successful installation initializes NORMAL with a new installation identity. |
+
+**Acceptance:** RES-02 through RES-08 cannot persist NORMAL. RES-09 and RES-10 prove that even a valid user gesture cannot override failed/unavailable persistence. RES-11 distinguishes a successful state transition from incomplete post-restore work.
+
+## 7.6 Protocol, ordering and panel presentation
+
+**Purpose:** verify that panel and app implementations use the exact Section 4 contract and that transport success is not confused with state authority.
+
+| Test ID | Scenario | Required result |
+|---|---|---|
+| PRO-01 | TURN_OFF envelope | Valid package-targeted command with supported protocol_version and unique command_id is handled once according to the contract. |
+| PRO-02 | REPORT_STATE envelope | Valid query returns STATE_REPORT correlated to query_id; receipt-free binding behavior follows Section 4.5. |
+| PRO-03 | Unsupported protocol version | App rejects it with UNSUPPORTED_PROTOCOL where app code receives the request. |
+| PRO-04 | Malformed/unknown action | Rejection kind/reason and correlation fields match Section 4.2–4.6. No unintended state transition occurs. |
+| PRO-05 | Correlation mismatch | Wrong command_id/query_id cannot satisfy a pending request or update its latest-request reachability. |
+| PRO-06 | Duplicate TURN_OFF | Operation remains idempotent. Failed OFF persistence is retried even when the runtime latch is already closed. |
+| PRO-07 | State revision ordering | Delayed lower revisions/sequences are ignored within an installation identity. Timestamps never determine ordering. |
+| PRO-08 | Identity change | Unfamiliar installation identity requires correlated REPORT_STATE verification. PROVISIONAL, ORDERING_UNCONFIRMED and NOT_ESTABLISHED responses cannot trigger identity adoption. |
+| PRO-09 | Provisional acknowledgement | ack_sequence is null and ack_sequence_durable is false. Panel may show diagnostic/last-reported information but cannot confirm OFF/NORMAL or adopt identity/order from it. |
+| PRO-10 | Journal unaligned | journal_aligned=false maps to ORDERING_UNCONFIRMED. This takes precedence over PROVISIONAL. Readable state is shown as Last reported; no manual override clears the condition. |
+| PRO-11 | Storage unavailable/unsupported GateRecord | Panel derives NOT_ESTABLISHED. Unsupported GateRecord maps to UNSUPPORTED_SCHEMA and displays the update-required guidance. |
+| PRO-12 | Authority/reachability independence | A valid response can make an app REACHABLE while authority remains PROVISIONAL, ORDERING_UNCONFIRMED or NOT_ESTABLISHED. |
+| PRO-13 | Solicited response and timeout | Both TURN_OFF and REPORT_STATE use the 15-second timeout from dispatch. Pending state is NO_RESPONSE_YET; timeout is NO_RESPONSE if a valid response has previously been received, otherwise NEVER_REPORTED. |
+| PRO-14 | Late correlated response | A valid late response answering the latest request is processed normally and makes reachability REACHABLE. It does not retroactively erase already recorded timeout history beyond the defined latest-request status. |
+| PRO-15 | Unsolicited report with no request pending | Valid UNSOLICITED_STATE can make reachability REACHABLE and clear NEVER_REPORTED. |
+| PRO-16 | Unsolicited report while request pending | Does not satisfy the pending request and does not prevent its timeout. |
+| PRO-17 | Invalid unsolicited report | Incorrect package, envelope or protocol version is ignored for reachability and state adoption. |
+| PRO-18 | Recovery receipt | Panel records the recovery event before sending the receipt. Only the currently bound panel instance can clear the exact pending event. PROCESSED, WRITE_FAILED and IGNORED have their Section 4 meanings. |
+| PRO-19 | Receipt with concurrent state change | Receipt-only clearing does not cause a redundant unsolicited report; an independent fingerprint change remains eligible. |
+| PRO-20 | Unsolicited coalescing | Exact fingerprint and 60-second coalescing/5-second flood-guard behavior match Section 4.14. Failed restore result bypasses the 60-second window but not the flood guard. |
+| PRO-21 | Primary status precedence | UNSUPPORTED_SCHEMA, STATE_UNAVAILABLE, IDENTITY_CHANGED_ORDERING_UNCONFIRMED, UNFAMILIAR_INSTALLATION_ID and incomplete/failed transition statuses follow Section 4.7 order. |
+| PRO-22 | Last reported presentation | Non-authoritative readable state is never displayed as confirmed OFF or NORMAL. The panel uses Last reported and shows the separate authority/reachability indicators. |
+
+**Acceptance:** the full response field contract and all Section 4 enum values are tested for required/null applicability. Tests include valid and invalid correlated responses, unsolicited responses, delayed responses, duplicate commands and identity changes. No display test passes if it conflates execution-gate closure, persisted state, authority or reachability.
+
+## 7.7 Reliability, concurrency and timing
+
+**Purpose:** prove that crash recovery, retry logic, serialized record writes and fixed time budgets behave under interruption and contention.
+
+| Test ID | Scenario | Required result |
+|---|---|---|
+| REL-01 | Process death immediately after runtime latch closes | Restart derives state from durable records; no previous in-memory latch is assumed. If OFF persistence failed, the panel does not claim confirmed OFF. |
+| REL-02 | Process death after durable OFF write | Restart loads OFF and continues pending callback/cleanup work without opening the gate. |
+| REL-03 | Process death during cleanup | Durable pending flags cause safe retry. Repeated cancellation/cleanup is idempotent. |
+| REL-04 | Process death after NORMAL persistence but before callback completion | State remains NORMAL with restore_pending set; callback retry runs without requiring remote restoration. |
+| REL-05 | Process death during receipt mutation | GateRecord serialization prevents partial receipt/state writes. Receipt result and pending event match durable storage. |
+| REL-06 | Concurrent TURN_OFF, REPORT_STATE and receipt | GateRecord mutations are serialized. Read-only query does not perform unnecessary writes. No callback/cleanup path holds the record coordinator lock. |
+| REL-07 | Storage write failures | Inject failures for initial state write, final state/flag write, journal reservation, binding write, AlarmRegistry write and receipt write. The appropriate durable flag/result remains visible. |
+| REL-08 | Repeated TURN_OFF after failed write | A new command_id retries persistence. If write succeeds, durable OFF is reported only when journal/authority conditions are also satisfied. |
+| REL-09 | Reboot while OFF | GateRecord is read from device-protected storage and managed entry points remain gated before app work executes. |
+| REL-10 | Force-stop/OEM process management | No-response is not interpreted as state proof. The panel retains last accepted state/time and reachability separately. |
+| REL-11 | App update while OFF | Package replacement preserves GateRecord OFF, does not restore NORMAL and does not enqueue ordinary work. |
+| REL-12 | Initialization/recovery race | Concurrent startup and REPORT_STATE requests do not create divergent identities, duplicate recovery events or invalid journal reservations. |
+| REL-13 | callback deadline | onTurnedOff()/onRestored() is cancelled at one second. Completion/failure/timeout mapping and pending flags are verified. |
+| REL-14 | library cleanup budget | Cleanup completes or reports incomplete within two seconds; configured concurrency does not exceed eight operations. |
+| REL-15 | activity closure budget | Registered activities/task are closed within 500 ms after cleanup, including the empty-registry case. |
+| REL-16 | storage retry schedule | Each read attempt is bounded to 250 ms; retries are attempted at the Section 4.15 elapsed targets; total retry cycle does not exceed 2.6 seconds. |
+| REL-17 | operation receiver budget | Measured TURN_OFF processing fits the six-second internal receiver target, including acknowledgement dispatch. The target is measured from BroadcastReceiver.onReceive(). |
+| REL-18 | panel timeout | TURN_OFF and REPORT_STATE each time out at 15 seconds from dispatch. The panel does not automatically resend. |
+| REL-19 | monotonic timing | Retry and operation budgets use monotonic elapsed time rather than wall-clock timestamps. Display timestamps do not drive ordering or timeout calculations. |
+
+**Timing acceptance limits from Section 4:**
+
+| Operation | Acceptance limit |
+|---|---:|
+| Initial state write attempt | 500 ms |
+| Per storage read attempt | 250 ms |
+| Storage retry cycle | 2.6 s hard ceiling |
+| App callback | 1.0 s hard deadline |
+| Library cleanup | 2.0 s budget |
+| Activity closure | 500 ms budget |
+| Internal receiver target | 6.0 s from onReceive() |
+| Panel TURN_OFF timeout | 15 s from dispatch |
+| Panel REPORT_STATE timeout | 15 s from dispatch |
+
+The Section 4 worst-case operation budget is 5.0 seconds, leaving one second inside the six-second receiver target. Measure each phase and total elapsed time with a monotonic clock. A test that measures only average duration does not satisfy a hard-deadline requirement. Run repeated stress samples with storage contention and concurrent work; record the maximum observed time and any deadline miss.
+
+## 7.8 Device and Android-version compatibility
+
+**Purpose:** verify Android-specific behavior that mocks cannot establish, particularly backup rules, Direct Boot, process lifecycle, PendingIntent identity and OEM differences.
+
+### Required API-level coverage
+
+| Coverage point | Required verification |
+|---|---|
+| API 24 (minimum) | Device-protected storage, Application/ContentProvider ordering, protected receiver, managed work gating and legacy fullBackupContent exclusion. |
+| API 30 (last API before the API 31 backup-rule boundary) | Legacy backup/restore behavior and target-SDK-dependent rule behavior. |
+| API 31 (backup-rule boundary) | dataExtractionRules behavior for cloud backup and device-to-device transfer; retain fullBackupContent for restored target-31+ apps on API 24–30 devices. |
+| Current supported Android API at release | Full regression suite on the current supported platform release and targetSdkVersion. Record exact API level and build fingerprint. |
+| OEM coverage | At least one non-reference/OEM-customized device to test process management, alarms, background restrictions and restore behavior. |
+
+### Required physical-device scenarios
+
+- Fresh install, OFF, process death and reboot.
+- OFF persistence failure where storage fault injection is possible, plus the corresponding unit/instrumentation failure-injection test.
+- Validated launcher restore and rejected notification/widget/deep-link launches.
+- AlarmManager register/cancel across process death and interrupted cancellation.
+- WorkManager queued/running work across OFF and reboot.
+- App update while OFF.
+- Cloud backup and restore; device-to-device transfer to a second device; verify both gate directories are absent.
+- Direct Boot before user credential unlock.
+- Force-stop and OEM background restriction behavior, recording no-response as reachability rather than state.
+
+### Backup and device-transfer acceptance
+
+For targetSdkVersion 30 and lower, verify the legacy `fullBackupContent` exclusions. For targetSdkVersion 31 and higher, verify both `fullBackupContent` and `dataExtractionRules` are present and correct. Verify the target-31+ application restored onto an API 24–30 device does not restore either `control-state/` or `initialization-state/`. Verify the same for API 31+ cloud backup and device-to-device transfer. These checks must inspect the restored device's actual app data, not only the merged XML.
+
+**Acceptance:** minimum API 24 and the API 30/31 boundary are physically tested. Current-supported API and OEM tests are repeated for each release. Where a device/API target is unavailable, record BLOCKED and do not describe the matrix as complete.
+
+## 7.9 Critical release acceptance suite
+
+The following tests are release-blocking. Their detailed test cases are defined above.
+
+1. OFF remains enforced after process death and reboot.
+2. Failed OFF persistence never produces confirmed OFF.
+3. Repeated TURN_OFF retries failed persistence using a new command ID.
+4. Unsupported GateRecord schemas are never overwritten.
+5. No managed background operation executes while OFF.
+6. Notifications, widgets and deep links cannot restore NORMAL.
+7. Only a validated launcher launch can restore NORMAL.
+8. Failed NORMAL persistence keeps the gate closed and displays the OFF screen.
+9. Pending flags survive failed persistence and process restart.
+10. Non-authoritative reports never become confirmed states in the panel.
+11. Backup and device transfer never restore old gate records.
+12. All prescribed callback, cleanup, activity, retry, receiver and panel timeout budgets are measured and met.
+
+A release cannot pass by testing only the happy path. All twelve critical tests require PASS evidence on the relevant test level, and the physical-device items must pass on the required device matrix.
+
+## 7.10 Freeze and release criteria
+
+Section 7 may be frozen as a test specification once its test IDs, expected outcomes and traceability are reviewed against the final Sections 3 and 4. Implementation/release acceptance requires all of the following:
+
+- Sections 3 and 4 have no unresolved P1 contract inconsistency.
+- The proposed Kotlin declarations in Section 3.14 have been reconciled line-by-line with actual source declarations and compiled call sites. Any difference is documented and reviewed before freeze.
+- All required unit and instrumentation tests pass.
+- All critical release acceptance tests in 7.9 pass.
+- The physical-device/API coverage in 7.8 passes, or any explicit blocked item is treated as a release blocker rather than silently waived.
+- Backup/restore tests inspect actual restored app data.
+- Timing evidence records measured maxima and no violation of hard deadlines.
+- Unsupported-schema tests prove that unsupported files remain byte-for-byte unchanged.
+- Logs and test artifacts are retained with build/commit/device identifiers.
+
+A document review or passing mock test is not a substitute for implementation review or real-device evidence. The repository must contain the source/build/test projects and test artifacts before claims of Kotlin API reconciliation, Android integration success or real-device verification can be made.
