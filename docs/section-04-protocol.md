@@ -1,6 +1,6 @@
 # Section 4 — Panel/App Protocol and State Contract
 
-**Status:** v1.0.1 errata applied; protocol contract unchanged  
+**Status:** v1.0.2 storage-contract clarification applied; protocol semantics unchanged  
 **Platform:** Android, minimum API 24  
 **Scope:** The panel may request an app to enter OFF. It cannot remotely restore an app. Restoration requires a deliberate, validated launcher launch.
 
@@ -189,7 +189,7 @@ When the current query receives no response, show the primary status as Last rep
 
 All records use atomic replacement, integrity validation and an explicit schema version. Resolve storage from the device-protected context: call createDeviceProtectedStorageContext() and use that context's noBackupFilesDir as the root for both sibling directories. Do not use the credential-protected application context for these records; the gate must be readable during Direct Boot.
 
-- control-state/: GateRecord, AckJournal, PanelBindingRecord.
+- control-state/: GateRecord, AckJournal, PanelBindingRecord, AlarmRegistry.
 - initialization-state/: initialization sentinel only.
 
 The backup configuration must explicitly exclude both control-state/ and initialization-state/. For targetSdkVersion 30 and lower, use the legacy fullBackupContent rules. For targetSdkVersion 31 and higher, declare both the legacy fullBackupContent rules and dataExtractionRules: fullBackupContent covers backup/restore behavior on API 24–30 devices, while dataExtractionRules governs cloud backup and device-to-device transfer on API 31 and higher. Keep both directory exclusions explicit in every applicable rules file; do not assume excluding one directory excludes the other. The second-device restore test must verify both directories are absent after restore, including when the target-31+ app is restored on an API 24–30 device.
@@ -200,7 +200,11 @@ The AckJournal includes its schema version, integrity checksum, matching install
 
 The PanelBindingRecord includes schema version, integrity checksum and the currently bound panel_instance_id. A missing or corrupt binding is unbound. An unsupported binding is left untouched and is not overwritten.
 
-The sentinel is physically separate from the three control-state records. Ordinary cleanup, journal-loss reset, corrupt-gate recovery and interrupted-initialization recovery may delete or replace files inside control-state/, but never delete or clean initialization-state/. The sentinel is updated only through its own two-phase initialization flip.
+The AlarmRegistry includes its own schema version and integrity checksum, the matching GateRecord installation_id, and a collection of stable app-defined alarm keys mapped to the PendingIntent identity required for deterministic cancellation. The identity includes the request code and the Intent identity fields used by PendingIntent matching: action, data, MIME type, package, component and categories. Intent extras are not identity and must not be relied on for cancellation. Trigger times are not stored; the app's onRestored() callback owns re-scheduling current alarms. An AlarmRegistry entry is durably written before its corresponding alarm is scheduled. Entries are removed only after cancellation succeeds; cancellation is idempotent so an interrupted cleanup can repeat it safely.
+
+AlarmRegistry compatibility is independent of GateRecord and AckJournal compatibility. An unsupported AlarmRegistry is left untouched; its failure does not change storage_result, journal_aligned or panel-derived authority. The adapter refuses registry-backed scheduling/cancellation while it is unsupported. If the app is OFF and cancellation cannot be completed, cleanup_pending remains true and cleanup_result is INCOMPLETE. A missing, corrupt or installation-mismatched AlarmRegistry may be rebuilt empty when GateRecord is valid and supported, without changing GateRecord identity or operating state. Because previously scheduled identities may then be unknown, if the app is OFF, cleanup_pending remains true until a later validated restoration has reconciled the app's complete declared alarm inventory. Every alarm delivery during this interval must still pass the gate check and exit without running or rescheduling app work. This registry repair does not add a recovery_result or a new protocol/storage enum.
+
+The sentinel is physically separate from the four control-state records. Ordinary cleanup, journal-loss reset, corrupt-gate recovery and interrupted-initialization recovery may delete or replace files inside control-state/, but never delete or clean initialization-state/. The sentinel is updated only through its own two-phase initialization flip.
 
 ## 4.9 Five-step fresh initialization and interrupted initialization
 
@@ -225,13 +229,15 @@ A valid record must pass integrity validation and have a supported schema versio
 - **Unsupported GateRecord:** do not interpret, overwrite or migrate it. Report storage_result = UNSUPPORTED_SCHEMA; do not perform a recovery action. Keep the runtime gate closed and show the OFF-screen message: “This app's stored gate format is newer than this app version. Update this app to continue; do not reinstall.” The recovery matrix row is GateRecord unsupported + any sentinel state => recovery_result = NONE.
 - **Unsupported AckJournal:** leave it untouched. When the GateRecord is valid and readable, retain its persisted_state and report storage_result = AVAILABLE, journal_aligned = false, ack_sequence = null and ack_sequence_durable = false. Do not issue durable acknowledgements, close the runtime gate solely because of the unsupported journal, or run journal-loss reset. If the GateRecord is missing or corrupt and recovery requires replacing/deleting the journal, follow the recovery-matrix abort rule in 4.11: leave the unsupported journal untouched and report storage_result = UNAVAILABLE because recovery cannot safely proceed.
 - **Unsupported sentinel:** use a valid supported gate as-is. Do not rebuild the sentinel and do not create SENTINEL_REBUILT_FROM_VALID_GATE.
-- **Unsupported PanelBindingRecord:** treat the app as unbound for receipt checks, but do not overwrite the binding. Rebinding and receipt processing are unavailable until a compatible version runs. A pending alarm therefore cannot be cleared in this state.
+- **Unsupported PanelBindingRecord:** treat the app as unbound for receipt checks, but do not overwrite the binding. Rebinding and receipt processing are unavailable until a compatible version runs. A pending recovery event therefore cannot be cleared in this state.
+- **Unsupported AlarmRegistry:** leave it untouched and do not overwrite or interpret it. Do not classify this as storage_result = UNSUPPORTED_SCHEMA; that value is reserved for an unsupported GateRecord. The gate's operating state and acknowledgement authority remain determined by GateRecord/AckJournal. The AlarmManager adapter must refuse registry-backed scheduling/cancellation. When OFF, retain cleanup_pending = true and report cleanup_result = INCOMPLETE until a compatible version can perform the required alarm inventory reconciliation. While OFF, any alarm delivery must exit at the gate check without executing or rescheduling app work.
+- **Missing, corrupt or installation-mismatched AlarmRegistry:** if GateRecord is valid and supported, rebuild the registry empty without changing GateRecord state or installation_id. If the app is OFF, do not claim alarm cleanup complete: retain cleanup_pending = true until a validated restoration runs the app's complete alarm inventory reconciliation. Alarm delivery remains gated in the meantime.
 
-Only an unsupported gate record produces UNSUPPORTED_SCHEMA. Unsupported non-gate records must not be treated as ordinary corruption.
+Only an unsupported GateRecord produces UNSUPPORTED_SCHEMA. Unsupported non-gate records must not be treated as ordinary corruption.
 
 ## 4.11 Recovery matrix
 
-The GateRecord is authoritative for operating state and installation identity. Sentinel state controls initialization/recovery handling but never overrides a valid supported GateRecord. The following matrix is normative. “Any sentinel” means each listed sentinel condition is handled as stated; an unsupported sentinel is never overwritten.
+The GateRecord is authoritative for operating state and installation identity. Sentinel state controls initialization/recovery handling but never overrides a valid supported GateRecord. The following matrix is normative for GateRecord and initialization-sentinel recovery. AlarmRegistry has independent per-record handling in 4.8 and 4.10 and does not alter these recovery_result values. “Any sentinel” means each listed sentinel condition is handled as stated; an unsupported sentinel is never overwritten.
 
 | GateRecord condition | Sentinel condition | recovery_result / storage_result | Required action |
 |---|---|---|---|
@@ -346,14 +352,16 @@ The panel command timeout and REPORT_STATE query timeout are both 15 seconds, me
 
 Journal initialization and lazy reservation are defined in 4.8; the 500 ms durable-reservation wait is defined in 4.12. This section introduces no additional journal-reservation semantics.
 
-## 4.18 v1.0.1 errata, known limitations and change log
+## 4.18 v1.0.2 storage clarification, known limitations and change log
 
 ### Known limitations
 
 - If the acknowledgement journal remains unwritable or unsupported, the panel cannot establish authoritative ordering. It continues to show the readable app state as Last reported with authority = ORDERING_UNCONFIRMED (or NOT_ESTABLISHED when storage_result is unavailable/unsupported). IDENTITY_CHANGED_ORDERING_UNCONFIRMED remains active until a later valid response establishes alignment and is AUTHORITATIVE. There is no manual override; provisional responses must never adopt installation identity or ordering.
 - Reachability indicates response delivery, not state authority. A REACHABLE app can still have PROVISIONAL, ORDERING_UNCONFIRMED or NOT_ESTABLISHED authority.
+- If AlarmRegistry is missing, corrupt, installation-mismatched or unsupported while the app is OFF, the library may be unable to cancel every previously scheduled alarm. It must keep managed alarm deliveries gated and must not clear cleanup_pending until complete app alarm-inventory reconciliation succeeds after a validated restoration.
 
 ### Change log
 
 - **v1.0:** Frozen protocol contract.
-- **v1.0.1:** Errata only. Clarified confirmed-state display and authority precedence; added NOT_ESTABLISHED; made reachability describe the latest request response and included valid unsolicited reports in first-response history; applied the 15-second timeout to REPORT_STATE; restored the unsupported-GateRecord OFF-screen update instruction; declared protocol_version = 1; and documented the ordering-unconfirmed exit condition and limitation. No command semantics, persisted state model or recovery design changed.
+- **v1.0.1:** Errata only. Clarified confirmed-state display and authority precedence; added NOT_ESTABLISHED; made reachability describe the latest request response and included valid unsolicited reports in first-response history; applied the 15-second timeout to REPORT_STATE; restored the unsupported-GateRecord OFF-screen update instruction; declared protocol_version = 1; and documented the ordering-unconfirmed exit condition and limitation. No command semantics, persisted operating-state model or recovery design changed.
+- **v1.0.2:** Storage-contract clarification only. Added the auxiliary AlarmRegistry record, its schema/identity/cancellation and backup rules, and its unsupported/missing/corrupt handling through the existing cleanup-pending contract. No command, response, enum, persisted operating-state or authority/reachability semantics changed.
