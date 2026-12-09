@@ -319,10 +319,8 @@ Recovery-event expiry is checked at process start and on every REPORT_STATE quer
 
 ## 4.16 Ordering, timeout and rate limits
 
-The ordering rules are defined once in 4.11. The panel accepts durable responses only when installation identity, revision and sequence satisfy those rules. A different installation ID is incomparable until correlated verification completes. A provisional response is diagnostic only and cannot adopt identity, revision or sequence, clear a warning, or establish a first report.
+Apply the ordering and identity-adoption rules in 4.11; this section introduces no additional ordering semantics. The verification-query rate limit and its interaction with scheduled refreshes are defined once in 4.13.
 
 The panel command timeout is 15 seconds. While waiting, reachability is NO_RESPONSE_YET; on timeout it becomes NO_RESPONSE if the app has reported before, otherwise it remains NEVER_REPORTED. A late valid acknowledgement is processed normally and replaces the pending reachability indicator. Do not automatically resend; manual retry creates a new command ID.
 
-The panel sends at most one identity-verification query per app per five seconds. This limit applies only to queries used to verify/adopt an unfamiliar installation identity; ordinary 60-second scheduled REPORT_STATE refreshes remain permitted. If a scheduled query also needs to serve as identity verification, defer that verification until the five-second interval has elapsed. This limit is defined here and must not be duplicated in other sections. Unsolicited reports are coalesced and flood-limited as defined in 4.13.
-
-The acknowledgement journal reserves sequence numbers in blocks of 64 and is initialized as specified in 4.8. Reservation is lazy after initialization and begins early enough to overlap the operation budget in 4.14. These reservation rules are defined here and must not be duplicated elsewhere.
+Journal initialization, block reservation, lazy reservation and early reservation timing are defined in 4.8 and 4.14. This section introduces no additional journal-reservation semantics.
