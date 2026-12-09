@@ -176,7 +176,7 @@ Reachability is a separate indicator, never a primary-status rank:
 
 - REACHABLE: the latest solicited request (TURN_OFF or REPORT_STATE) has received its valid correlated response; when no request is pending, a valid UNSOLICITED_STATE received from the app also makes it REACHABLE.
 - NO_RESPONSE_YET: a solicited request is pending and its correlated response has not yet arrived.
-- NO_RESPONSE: the latest solicited request timed out without a valid correlated response, or the app has not produced a valid unsolicited response since the last completed request. It is used only if the app has previously produced any valid protocol response.
+- NO_RESPONSE: the latest solicited request timed out without a valid correlated response. A later valid UNSOLICITED_STATE received while no request is pending changes reachability to REACHABLE; an unsolicited report received while a request is pending does not satisfy that request or prevent its timeout.
 - NEVER_REPORTED: no valid protocol response has ever been received. A valid correlated response or a valid UNSOLICITED_STATE clears NEVER_REPORTED. An unsolicited report does not satisfy a currently pending solicited request.
 
 A valid correlated response must match the pending command_id or query_id and pass envelope, package and protocol validation. A valid UNSOLICITED_STATE has response_kind = UNSOLICITED_STATE, valid required envelope fields, the expected app_package and supported protocol_version; it is not required to carry a command_id or query_id.
