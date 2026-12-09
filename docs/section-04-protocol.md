@@ -212,11 +212,38 @@ A valid record must pass integrity validation and have a supported schema versio
 
 Only an unsupported gate record produces UNSUPPORTED_SCHEMA. Unsupported non-gate records must not be treated as ordinary corruption.
 
+## 4.10A Recovery matrix
+
+The GateRecord is authoritative for operating state and installation identity. Sentinel state controls initialization/recovery handling but never overrides a valid supported GateRecord. The following matrix is normative. “Any sentinel” means each listed sentinel condition is handled as stated; an unsupported sentinel is never overwritten.
+
+| GateRecord condition | Sentinel condition | recovery_result / storage_result | Required action |
+|---|---|---|---|
+| Valid, supported | INITIALIZING | NONE / AVAILABLE | Preserve GateRecord and matching journal; finish the sentinel flip to INITIALIZED. |
+| Valid, supported | INITIALIZED | NONE / AVAILABLE | Use GateRecord and journal as-is. |
+| Valid, supported | Missing or corrupt | SENTINEL_REBUILT_FROM_VALID_GATE / AVAILABLE | Rebuild the sentinel from the valid GateRecord using its two-phase write. |
+| Valid, supported | Unreadable | NONE / AVAILABLE | Use the valid GateRecord; defer sentinel repair until it is readable. |
+| Valid, supported | Unsupported schema | NONE / AVAILABLE | Use GateRecord; leave sentinel untouched. |
+| Missing | INITIALIZING | INITIALIZATION_INTERRUPTED_RECOVERED_OFF / AVAILABLE after recovery | Delete stale journal first; mint a new installation ID; create a fresh journal and OFF GateRecord; finish the sentinel flip. Failed stale-journal deletion or record creation leaves initialization incomplete and storage unavailable. |
+| Missing | INITIALIZED | GATE_MISSING_WITH_SENTINEL_RECOVERED_OFF / AVAILABLE after recovery | Delete stale journal first; mint a new installation ID; create a fresh journal and OFF GateRecord; preserve the INITIALIZED sentinel. |
+| Missing | Missing | FRESH_INSTALL_INITIALIZED / AVAILABLE after recovery | Delete any stale journal first; perform the five-step fresh initialization, creating NORMAL GateRecord revision zero. |
+| Missing | Corrupt | GATE_MISSING_WITH_SENTINEL_RECOVERED_OFF / AVAILABLE after recovery | Delete stale journal first; mint a new installation ID; create a fresh journal and OFF GateRecord; complete the sentinel's two-phase repair. |
+| Missing | Unreadable | NONE / UNAVAILABLE | Do not initialize or adopt an identity; defer until storage can be read. |
+| Missing | Unsupported schema | NONE / UNAVAILABLE | Leave sentinel untouched; do not initialize without a supported sentinel state. |
+| Corrupt | INITIALIZING, INITIALIZED, Missing or Corrupt | GATE_CORRUPTION_RECOVERED_OFF / AVAILABLE after recovery | Delete stale journal first; mint a new installation ID; create a fresh journal and OFF GateRecord. Repair a missing/corrupt sentinel with its two-phase write; preserve a supported INITIALIZED sentinel. |
+| Corrupt | Unreadable | GATE_CORRUPTION_RECOVERED_OFF / AVAILABLE after GateRecord recovery | Delete stale journal first; mint a new installation ID; create fresh journal and OFF GateRecord; defer sentinel repair. |
+| Corrupt | Unsupported schema | GATE_CORRUPTION_RECOVERED_OFF / AVAILABLE after GateRecord recovery | Delete stale journal first; mint a new installation ID; create fresh journal and OFF GateRecord; leave unsupported sentinel untouched. |
+| Unreadable | Any sentinel condition | NONE / UNAVAILABLE | Do not infer state or identity and do not mutate records; retry on a later process start or REPORT_STATE. |
+| Unsupported schema | Any sentinel condition | NONE / UNSUPPORTED_SCHEMA | Do not interpret, overwrite, migrate or recover the GateRecord. |
+
+For every recovery path that creates a new installation identity, stale-journal deletion must happen before the new journal is created. A failed deletion is a failed recovery/initialization attempt: keep the runtime gate closed, report storage_result = UNAVAILABLE and persisted_state = UNKNOWN, and retry later. Unsupported GateRecord schema takes precedence over every sentinel condition. Unsupported sentinel schema is always left untouched.
+
 ## 4.11 Journal alignment, identity and acknowledgement ordering
 
-The gate identity is authoritative. If a supported journal is missing, corrupt or belongs to a different identity, the app must not issue durable acknowledgements until it has safely rebuilt the journal against the gate ID. A readable gate with an unaligned journal reports storage_result = AVAILABLE, journal_aligned = false; the panel may display persisted_state as confirmed but must not adopt installation_id, state_revision or ack_sequence from that response as authoritative ordering.
+The GateRecord identity is authoritative when a supported journal exists but carries a different installation_id: rebuild that journal against the GateRecord ID, without changing the GateRecord identity or creating a recovery event. Do not issue durable acknowledgements until the journal matches the GateRecord. A readable gate with an unaligned journal reports storage_result = AVAILABLE, journal_aligned = false; the panel may display persisted_state as confirmed but must not adopt installation_id, state_revision or ack_sequence from that response as authoritative ordering.
 
-A journal rebuild against an already-valid gate preserves the gate ID and does not mint another identity or recovery event. On the next process start or query that successfully completes the rebuild, journal_aligned returns to true. The panel then performs its verification query and may adopt the identity and ordering.
+A missing or corrupt journal while the GateRecord itself is valid is a journal-loss recovery, not an ordinary same-identity rebuild. Delete the stale/corrupt journal first where present; atomically replace the GateRecord identity with a new installation_id and reset state_revision to zero while preserving NORMAL/OFF and the durable pending flags; record IDENTITY_RESET_AFTER_JOURNAL_LOSS with WARNING severity; then create a fresh journal for the new GateRecord identity. Do not issue durable acknowledgements until the new journal matches. If the GateRecord update succeeds but journal creation does not, the gate remains readable, storage_result = AVAILABLE and journal_aligned = false; finish journal creation on a later process start/query. Once aligned, the panel must verify the unfamiliar identity before adopting its ordering.
+
+For either path, a successful rebuild against the current GateRecord identity makes journal_aligned true without an additional identity change. A journal identity mismatch alone does not trigger IDENTITY_RESET_AFTER_JOURNAL_LOSS; actual journal absence/corruption does.
 
 A journal reservation failure with otherwise aligned readable metadata produces a provisional acknowledgement (ack_sequence = null, ack_sequence_durable = false) while journal_aligned remains true. Count reservation-write failures per process: a successful reservation resets the counter; the counter is not persisted. After two consecutive reservation-write failures in one process, set journal_aligned = false. Recovery uses the same rebuild/alignment path without minting a new installation ID because the gate and journal identities still match.
 
