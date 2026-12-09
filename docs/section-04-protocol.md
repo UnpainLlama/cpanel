@@ -99,9 +99,9 @@ The following table is normative. Operational means COMMAND_ACK, QUERY_REPLY or 
 | runtime_gate_closed | required | null | Process-local latch only; not durable evidence. |
 | callback_result | required for applicable OFF/restore operation; otherwise NOT_REQUIRED | null | Latest applicable callback result. |
 | cleanup_result | required for applicable OFF/cleanup operation; otherwise NOT_REQUIRED | null | Latest applicable cleanup result. |
-| off_callback_pending | required | null | Durable pending OFF callback flag. |
-| cleanup_pending | required | null | Durable pending cleanup flag. |
-| restore_pending | required | null | Durable pending restore callback/scheduling flag. |
+| off_callback_pending | required only when the gate is readable; otherwise null | null | Durable pending OFF callback flag. |
+| cleanup_pending | required only when the gate is readable; otherwise null | null | Durable pending cleanup flag. |
+| restore_pending | required only when the gate is readable; otherwise null | null | Durable pending restore callback/scheduling flag. |
 | installation_id | required only when a gate identity is readable; otherwise null | null | Current installation identity. |
 | state_revision | required only when gate is readable; otherwise null | null | Monotonic revision within an installation identity. |
 | ack_sequence | durable sequence or null for provisional acknowledgements | null | Monotonic durable acknowledgement sequence. |
@@ -116,7 +116,7 @@ The following table is normative. Operational means COMMAND_ACK, QUERY_REPLY or 
 
 journal_aligned is null exactly when storage_result is not AVAILABLE. If the gate is readable but journal alignment is not established, storage_result remains AVAILABLE and journal_aligned = false.
 
-All operational acknowledgements report the durable pending flags as read from the gate record. If a pending-flag clear write fails, the flag remains true, the corresponding incomplete condition remains active, and the response reports unfinished work (for cleanup, cleanup_result = INCOMPLETE). A transient result field never overrides a durable pending flag.
+All operational acknowledgements report the durable pending flags as read from the gate record when the gate is readable. If the gate cannot be read, all three pending flags are null; the panel must not infer that work is complete. If a pending-flag clear write fails, the flag remains true, the corresponding incomplete condition remains active, and the response reports unfinished work (for cleanup, cleanup_result = INCOMPLETE). A transient result field never overrides a durable pending flag.
 
 A receipt-bearing QUERY_REPLY must include receipt_result. The panel retains its event until it receives PROCESSED. WRITE_FAILED means the event remains pending. IGNORED means the supplied receipt was not accepted (for example, wrong panel instance or stale event ID).
 
@@ -145,10 +145,19 @@ A failed OFF state write is OFF_NOT_CONFIRMED when transition_type = TURN_OFF an
 
 The panel always shows secondary indicators for persistence failure, all pending-work flags, and recovery severity, even when a higher-precedence primary status is active.
 
-Recovery severity display:
-- INFORMATIONAL: non-blocking information.
-- WARNING: persistent warning indicator until receipt or retention expiry.
-- ALARM: prominent alarm indicator until receipt or retention expiry.
+Recovery severity is fixed by recovery_result:
+
+| recovery_result | recovery_severity |
+|---|---|
+| NONE | null |
+| FRESH_INSTALL_INITIALIZED | INFORMATIONAL |
+| INITIALIZATION_INTERRUPTED_RECOVERED_OFF | INFORMATIONAL |
+| SENTINEL_REBUILT_FROM_VALID_GATE | INFORMATIONAL |
+| IDENTITY_RESET_AFTER_JOURNAL_LOSS | WARNING |
+| GATE_CORRUPTION_RECOVERED_OFF | ALARM |
+| GATE_MISSING_WITH_SENTINEL_RECOVERED_OFF | ALARM |
+
+INFORMATIONAL is non-blocking. WARNING remains visible until receipt or retention expiry. ALARM is prominent until receipt or retention expiry.
 
 Reachability is a separate indicator, never a primary-status rank:
 
@@ -239,7 +248,7 @@ A pending event is not cleared by a later transition when its severity is WARNIN
 
 ## 4.13 Panel query, unsolicited reports and coalescing
 
-The panel sends REPORT_STATE when the panel opens and periodically while active. This covers missed unsolicited reports, process death during the flood-guard delay, and reports that were coalesced. A recovery event or restore result may remain unreported until the next query if the process dies before an eligible unsolicited send.
+The panel sends REPORT_STATE for every installed app when the panel opens and every 60 seconds while the panel is active. Each app receives its own explicit, package-targeted REPORT_STATE with its own query_id; the panel may schedule or dispatch those per-app requests as a batch. This covers missed unsolicited reports, process death during the flood-guard delay, and reports that were coalesced. A recovery event or restore result may remain unreported until the next query if the process dies before an eligible unsolicited send. The five-second identity-verification throttle applies only when a query is being used to verify/adopt an unfamiliar installation identity; it does not suppress ordinary scheduled refreshes. If a scheduled refresh also needs to perform identity verification, the verification throttle takes precedence for that verification, and the panel must defer identity adoption until a permitted verification query completes.
 
 UNSOLICITED_STATE triggers are:
 - launch restoration,
@@ -251,7 +260,7 @@ When no panel is bound, an unsolicited report is sent explicitly to the panel pa
 The canonical content fingerprint is the tuple of exactly:
 (persisted_state, state_revision, installation_id, recovery_event_id, recovery_severity, off_callback_pending, cleanup_pending, restore_pending, journal_aligned, storage_result).
 
-Exclude acknowledged_at, ack_sequence, ack_sequence_durable, command/query IDs and other per-report metadata. A change in any fingerprint field bypasses the 60-second coalescing window. Identical repeats, and retry-result changes that do not alter the fingerprint, are subject to the 60-second window.
+Exclude acknowledged_at, ack_sequence, ack_sequence_durable, command/query IDs and other per-report metadata. A change in any fingerprint field bypasses the 60-second coalescing window. Identical repeats, and retry-result changes that do not alter the fingerprint, are subject to the 60-second window. A receipt that returns receipt_result = PROCESSED clears the recovery event and therefore changes the fingerprint. The receipt-bearing QUERY_REPLY already returns the post-receipt state, so do not emit a redundant UNSOLICITED_STATE when the only fingerprint change is that event's removal by the receipt just processed. If any other fingerprint field also changes, the changed state remains eligible for an unsolicited report, subject to the five-second flood guard.
 
 A separate five-second minimum interval between unsolicited sends is a flood guard. If a changed report is held until the floor expires, retain the latest snapshot and send it when eligible. The fingerprint and timer are process-local; process death resets them and may lose a held report. The panel query behavior above is the recovery mechanism.
 
@@ -287,6 +296,6 @@ The ordering rules are defined once in 4.11. The panel accepts durable responses
 
 The panel command timeout is 15 seconds. While waiting, reachability is NO_RESPONSE_YET; on timeout it becomes NO_RESPONSE if the app has reported before, otherwise it remains NEVER_REPORTED. A late valid acknowledgement is processed normally and replaces the pending reachability indicator. Do not automatically resend; manual retry creates a new command ID.
 
-The panel sends at most one identity-verification query per app per five seconds. This limit is defined here and must not be duplicated in other sections. Unsolicited reports are coalesced and flood-limited as defined in 4.13.
+The panel sends at most one identity-verification query per app per five seconds. This limit applies only to queries used to verify/adopt an unfamiliar installation identity; ordinary 60-second scheduled REPORT_STATE refreshes remain permitted. If a scheduled query also needs to serve as identity verification, defer that verification until the five-second interval has elapsed. This limit is defined here and must not be duplicated in other sections. Unsolicited reports are coalesced and flood-limited as defined in 4.13.
 
 The acknowledgement journal reserves sequence numbers in blocks of 64 and is initialized as specified in 4.8. Reservation is lazy after initialization and begins early enough to overlap the operation budget in 4.14. These reservation rules are defined here and must not be duplicated elsewhere.
