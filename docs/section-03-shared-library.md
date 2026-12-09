@@ -93,9 +93,10 @@ The shared library alone owns these records:
 | GateRecord | Persisted operating state, identity/revision, pending-work flags and recovery event | `control-state/` |
 | AckJournal | Durable acknowledgement sequence reservation and installation identity alignment | `control-state/` |
 | PanelBindingRecord | Currently bound panel installation identity | `control-state/` |
+| AlarmRegistry | Deterministic inventory of app-managed AlarmManager PendingIntent identities, used to cancel alarms during OFF | `control-state/` |
 | Initialization sentinel | Two-phase initialization marker | `initialization-state/` |
 
-Both directories are siblings under the device-protected `noBackupFilesDir`. The library uses atomic replacement, integrity validation and per-record schema compatibility. The initialization sentinel is physically separate and is not deleted by ordinary cleanup, journal repair or GateRecord recovery.
+Both directories are siblings under the device-protected `noBackupFilesDir`. The library uses atomic replacement, integrity validation and per-record schema compatibility. AlarmRegistry is a separate versioned auxiliary record bound to the current GateRecord `installation_id`; its entries identify alarms to cancel, not a second source of operating state. The initialization sentinel is physically separate and is not deleted by ordinary cleanup, journal repair or GateRecord recovery.
 
 The library must implement the five-step fresh initialization and the recovery matrix exactly as specified in Section 4.8–4.11. In particular:
 
@@ -103,6 +104,8 @@ The library must implement the five-step fresh initialization and the recovery m
 - A corrupt or missing GateRecord is recovered to OFF according to the sentinel matrix.
 - An unsupported GateRecord is not interpreted, overwritten or migrated. The runtime gate remains closed and the app shows the update-required OFF screen.
 - An unsupported AckJournal is left untouched. It must not by itself force the gate OFF when the GateRecord is valid.
+- An unsupported AlarmRegistry is left untouched. The AlarmManager adapter must not overwrite it or claim that registered alarms were cancelled; while OFF, alarm receivers still enforce the closed gate. The resulting incomplete cancellation is represented through the existing cleanup pending/result contract, not a new storage or protocol enum.
+- A missing, corrupt or installation-mismatched AlarmRegistry may be rebuilt empty without changing GateRecord state or identity. If the app is OFF, cleanup cannot be considered complete until the app's complete declared alarm inventory has been reconciled; until then every alarm delivery must still be gated and exit without executing or rescheduling app work.
 - An unsupported sentinel is left untouched; a valid GateRecord may still be used as specified in Section 4.10.
 - Unsupported non-gate records must not be treated as ordinary corruption.
 
@@ -140,9 +143,15 @@ Direct WorkManager enqueue paths that bypass the integration are prohibited and 
 
 ### 3.7.2 AlarmManager
 
-The library provides an AlarmManager adapter with a persisted, deterministic registry of app-managed alarms. OFF cancels the registered alarms. The registry must support deterministic reconstitution and must not depend on retaining an in-memory-only PendingIntent list.
+The library provides an AlarmManager adapter backed by the versioned `AlarmRegistry` record in `control-state/`. The record contains its own schema version and integrity checksum, the GateRecord `installation_id` to which it belongs, and a set of stable app-defined alarm keys mapped to the exact PendingIntent identity needed to recreate each cancellation token. Identity includes the request code and the Intent identity fields used for PendingIntent matching (action, data, MIME type, package, component and categories). Extras are not part of identity and must not be relied on for cancellation. The registry does not need to persist trigger times: the app's `onRestored()` callback remains responsible for scheduling current alarms.
 
-On restoration, the app's restore callback re-registers the alarms it requires through the adapter. Alarms not registered through the library are outside the guarantee and must be flagged by static analysis where detectable.
+An app must use stable alarm keys and stable PendingIntent identities across process death and app updates. The adapter durably records an identity before scheduling its alarm; if the registry write fails, it must refuse the scheduling operation rather than create an untracked alarm. OFF reconstructs each PendingIntent from the registry and cancels the corresponding AlarmManager entry. A registry entry is removed only after cancellation succeeds. Cancellation is idempotent, so after a crash the adapter can safely repeat cancellation for entries that were already cancelled but not yet removed from the registry. The registry is emptied durably before the library clears the related cleanup-pending condition.
+
+A missing, corrupt or installation-mismatched registry is rebuilt as an empty record only when the GateRecord is valid and supported. It does not change the GateRecord state or installation identity. Because the prior alarm inventory can no longer be proven complete, cleanup is incomplete while OFF until a later validated restore has reconciled the app's complete declared alarm inventory. Each app must retain a complete alarm-key inventory across updates so that reconciliation can cancel obsolete identities as well as schedule current alarms. Until that reconciliation succeeds, every delivered alarm must hit the gate check and exit without invoking app code or rescheduling.
+
+An unsupported AlarmRegistry schema is left untouched. The adapter refuses registry-backed scheduling and cancellation; it does not interpret or replace the record. If the app is OFF, report cleanup as incomplete through the existing `cleanup_pending`/`cleanup_result` contract. The protocol's `storage_result` and journal authority rules continue to describe GateRecord/AckJournal state and are not changed by an AlarmRegistry-only problem.
+
+The full `control-state/` directory, including AlarmRegistry, is excluded from backup and device transfer under Section 4.8. Alarm entries are not restored from backup. Alarms not registered through the library are outside the guarantee and must be flagged by static analysis where detectable.
 
 ### 3.7.3 Services and receivers
 
@@ -204,10 +213,18 @@ The library tracks app activities through `Application.ActivityLifecycleCallback
 
 When OFF is requested, the library closes registered activities and removes the app task within the bound in Section 4.15. It must not call process-kill APIs or require at least one activity to exist.
 
-The shared library owns the OFF screen. The OFF screen:
+The shared library owns the OFF screen. It is the only foreground surface shown whenever normal app entry is blocked by the gate. Show it for each of these cases:
 
-- Appears only when an OFF app is opened through an unqualified launch that does not satisfy the validated-restore path.
-- Explains that the user must launch the app from its launcher to restore it.
+- The persisted GateRecord is OFF and the incoming launch is not accepted as a validated launcher restoration.
+- Gate initialization or storage is unavailable, the GateRecord cannot be read, or a supported schema cannot be established. Fail closed and show the applicable storage/schema-specific message even if the incoming intent otherwise resembles a launcher launch.
+- A launcher launch passes validation but persisting `NORMAL` fails. The gate remains closed and the OFF screen is shown; a valid launch token does not override failed persistence.
+- A validated launch cannot proceed because the GateRecord or initialization sentinel has an unsupported schema. Show the specific update-required instruction and do not attempt a destructive reinstall or overwrite.
+
+If `NORMAL` is durably persisted and only the subsequent restore callback/scheduling work fails, the persisted state is `NORMAL`; the app may enter its foreground experience while `restore_pending = true`. That case is shown as incomplete restoration, not as an OFF screen, because the state transition itself succeeded.
+
+The OFF screen:
+
+- Explains that the user must launch the app from its launcher to restore it when the persisted state is OFF.
 - Provides a close action that finishes/removes the OFF screen task.
 - Is excluded from normal gate enforcement so it can be displayed while OFF.
 - Does not provide a restore button or any alternate restore action.
@@ -262,38 +279,68 @@ Uninstall/reinstall is treated as a new installation because the gate records ar
 
 ## 3.13 Messaging integration
 
-For an app that uses Firebase Cloud Messaging, the OFF integration is:
+FCM is a future integration placeholder, not a requirement for the current shared-library release and not a prerequisite for freezing or accepting Sections 3 or 4. No participating app is currently required to adopt FCM-specific token or component lifecycle behavior.
 
-- Delete the app's FCM token when OFF is processed.
-- Disable the app's messaging service component while OFF.
-- Drop messages delivered to the app while OFF; do not enqueue follow-up work that violates the gate.
-- Re-enable the component and re-register/refetch the token after validated restoration.
+When FCM integration is implemented for an app that uses it, the intended behavior is to delete the app's FCM token and disable its messaging service component while OFF, drop messages delivered while OFF without enqueueing follow-up work, and re-enable/re-register or refetch the token only after validated restoration. These are prospective integration requirements, not a claim that the current library already implements them. The same gate rule applies immediately to any messaging receiver that is already routed through the shared library.
 
-FCM support is conditional on the app using FCM. This subsection records the intended integration point; it does not expand the guarantee to arbitrary vendor push SDKs or platform-managed delivery paths that the library cannot control.
+This placeholder does not expand the guarantee to arbitrary vendor push SDKs or platform-managed delivery paths that the library cannot control.
 
 ## 3.14 API and ownership boundary
 
-The shared library exposes one supported gate view and one callback contract to participating app code. Method names below describe the required API surface; exact Kotlin package names and binary signatures are implementation details to be fixed before library release.
+The following is the proposed source-level Kotlin API contract. It is sufficiently specific for implementation, but it is not implementation-verified: the repository currently contains no Kotlin source or Android project against which these declarations can be reconciled. Package names may be chosen by the implementation; names, types, nullability, suspend behavior and semantics below require explicit implementation review before release.
 
-| API surface | Required behavior | Caller/owner |
-|---|---|---|
-| `BackgroundGate.isOff()` | Synchronous read of the initialized in-process gate view; returns the fail-closed result while initialization is uncertain | App code and library adapters |
-| `BackgroundGate.turnOff(commandId)` | Execute the protocol-triggered OFF operation and return a `TurnOffResult` projection | Library protocol receiver |
-| `BackgroundGate.restore(validatedLaunch)` | Execute restoration only with a valid, unused `ValidatedUserLaunch`; return `RestoreResult` | Library launcher integration |
-| `retryPendingCleanup()` | Retry durable pending work without blocking ordinary startup | Library lifecycle integration |
-| `reportState(queryId, recoveryReceiptId?)` | Produce the `StateReport` projection and process receipt/expiry rules | Library protocol receiver |
-| `isInitialized()` | Report whether a supported, usable gate initialization has completed; it must not imply NORMAL | Library diagnostics and tests |
-| `GateCallbacks.onTurnedOff()` | App-specific bounded OFF callback | Participating app |
-| `GateCallbacks.onRestored()` | App-specific bounded restore callback | Participating app |
+```kotlin
+enum class PersistedState { NORMAL, OFF, UNKNOWN }
+enum class StorageResult { AVAILABLE, UNAVAILABLE, UNSUPPORTED_SCHEMA }
 
-`isOff()` is a synchronous cached read. A separate blocking `isOffBlocking()` API is not part of the contract. The gate's initialization and persistence operations are owned by the library and must not be reimplemented by app modules.
+data class GateSnapshot(
+    val executionGateClosed: Boolean,
+    val persistedState: PersistedState,
+    val storageResult: StorageResult,
+    val initialized: Boolean
+)
 
-The public result types are projections of Section 4's response contract:
+interface BackgroundGate {
+    fun isOff(): Boolean
+    fun snapshot(): GateSnapshot
+    fun isInitialized(): Boolean
 
-- `TurnOffResult` carries the TURN_OFF command outcome, state-transition persistence result, callback/cleanup results, storage/pending-work information and correlated acknowledgement.
-- `RestoreResult` carries the launch-triggered RESTORE outcome, state-transition persistence result and durable pending flags; restore outcomes may also be reported as `UNSOLICITED_STATE`.
-- `StateReport` is the normalized projection used for `STATE_REPORT` and `UNSOLICITED_STATE`.
-- `CleanupResult` uses exactly `NOT_REQUIRED`, `COMPLETE` or `INCOMPLETE`, matching Section 4's `cleanup_result`.
+    suspend fun turnOff(commandId: String): TurnOffResult
+    suspend fun restore(validatedLaunch: ValidatedUserLaunch): RestoreResult
+    suspend fun retryPendingCleanup(): CleanupResult
+    suspend fun reportState(
+        queryId: String,
+        recoveryReceiptId: String? = null
+    ): StateReport
+}
+
+interface GateCallbacks {
+    suspend fun onTurnedOff()
+    suspend fun onRestored()
+}
+```
+
+API semantics:
+
+- `isOff(): Boolean` is a synchronous, non-blocking read of the **effective execution gate**, not a statement about durable persistence. It returns `true` whenever ordinary app/background execution is prohibited: persisted state is OFF, the process-local fail-closed latch is closed, or initialization/storage/schema uncertainty prevents safe entry. It must never return `false` merely because the last readable GateRecord says NORMAL when the runtime latch is closed.
+- `snapshot(): GateSnapshot` exposes the distinction. `executionGateClosed` is the effective gate result; `persistedState` is the last trustworthy persisted state or UNKNOWN; `storageResult` uses exactly Section 4's values; `initialized` means a supported usable GateRecord was loaded/created and does not imply NORMAL or an open gate. A process can therefore report `executionGateClosed = true` and `persistedState = NORMAL` after an OFF write failure. That is not confirmed OFF.
+- `isInitialized(): Boolean` is synchronous and non-blocking. It returns false until the library has established a usable supported GateRecord. It does not imply that the gate is open.
+- `turnOff(commandId: String)` requires a non-null, non-blank opaque command ID and is suspendable. It returns a non-null `TurnOffResult`; operational/storage/callback/cleanup failure is represented in the result and correlated protocol acknowledgement, not by returning null.
+- `restore(validatedLaunch: ValidatedUserLaunch)` requires a non-null, unused, unexpired in-memory token issued only by GateLaunchValidator. The token is consumed exactly once. An invalid/consumed token performs no state write and returns a failed restore result with `persistence_result = NOT_ATTEMPTED`.
+- `retryPendingCleanup()` is suspendable and returns the non-null `CleanupResult` vocabulary from Section 4.3. Startup invokes it without blocking ordinary application entry; durable pending flags remain set until the work and flag-clear write both succeed.
+- `reportState(queryId: String, recoveryReceiptId: String?)` requires a non-null, non-blank query ID; the receipt ID is nullable and, when present, must be non-blank. It is suspendable and returns a non-null `StateReport`. Receipt outcomes are represented by `receipt_result`, not thrown exceptions.
+- The callback methods are suspend functions returning Kotlin `Unit` (non-null). The library enforces the one-second deadline, cancels the callback at its deadline and maps callback completion/failure/timeout to Section 4's `callback_result` values.
+
+Exception and cancellation contract:
+
+- Synchronous read methods `isOff()`, `snapshot()` and `isInitialized()` must not perform I/O and must not throw for storage or initialization failures; they return the fail-closed snapshot.
+- A blank command/query/receipt identifier is a caller precondition violation and raises `IllegalArgumentException` before record mutation.
+- Expected storage, callback and cleanup failures are contained in the defined result/report fields. The suspend API methods return non-null results and do not use null to mean failure.
+- A caller-requested coroutine cancellation propagates as `CancellationException`. The library must first preserve gate closure and durable pending-work semantics. Internal deadline cancellation is distinguished from caller cancellation and is reported as `TIMED_OUT` where Section 4 defines that result.
+- Non-fatal implementation exceptions are converted to the operation's existing FAILED/INCOMPLETE result and recorded in diagnostics. Fatal VM errors are not swallowed.
+- Callback exceptions are caught by the library and mapped to `FAILED`; the callback deadline maps to `TIMED_OUT`. Neither result may clear its durable pending flag unless the completion and flag-clear write both succeed.
+
+Result types are projections of Section 4's response contract, not independent enum vocabularies. `TurnOffResult`, `RestoreResult` and `StateReport` expose the applicable fields defined in Section 4.3–4.6. `CleanupResult` uses exactly `NOT_REQUIRED`, `COMPLETE` or `INCOMPLETE`, matching `cleanup_result`.
 
 No Section 3 API may add a command, persisted operating state, response kind, result enum or restore path that is absent from Section 4.
 
@@ -319,7 +366,7 @@ The shared-library distribution must include lint/static-analysis checks for the
 - A component declares a non-default process.
 - The manifest declares unsupported multi-process WorkManager or SDK components.
 - An app declares or uses an alternate restore entry point.
-- App code attempts direct mutation of library-owned gate, journal, binding or sentinel records.
+- App code attempts direct mutation of library-owned gate, journal, binding, AlarmRegistry or sentinel records.
 - The merged manifest omits required library permissions/components or changes their required protection.
 - An app's declared launcher component does not match the component used by launch validation.
 
@@ -347,11 +394,12 @@ Before this section can be frozen, implementation review must confirm:
 - The base Application and ContentProvider ordering are valid on API 24 and later.
 - The app's merged manifest enforces same-signature access and the single-process requirement.
 - Every background entry point used by the app has a library adapter or a documented, testable exclusion.
+- AlarmRegistry write-before-schedule, crash-retry cancellation, unsupported-schema handling and full inventory reconciliation are verified.
 - OFF callback, cleanup, activity closure and final persistence follow the concurrency and time budgets in Section 4.15.
-- The library owns all gate records and initialization/recovery behavior.
-- The OFF screen and launcher validator expose no alternate restoration path.
+- The library owns all gate records, AlarmRegistry persistence and initialization/recovery behavior.
+- The OFF screen appears for every blocked foreground entry, including failed validated NORMAL persistence and unavailable/unsupported storage, and exposes no alternate restoration path.
 - App update preserves OFF; validated launcher launch is the only restoration path.
-- The API names and exact Kotlin signatures in 3.14 are reconciled with the implementation before the shared library is released.
+- The proposed Kotlin signatures in 3.14 are reconciled line-by-line with actual source declarations and compiled callers before the shared library is released.
 - Device-level verification covers API 24–30 backup behavior and API 31+ backup/device-transfer rules, plus the recovery and process-lifecycle cases assigned to the test plan.
 
 Section 7 is expected to own the complete verification plan and test matrices. This checklist is an integration review aid, not a replacement for those tests.
