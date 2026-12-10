@@ -89,7 +89,9 @@ internal class GateCallbackRunner(
             lastFailure = "Alarm inventory exceeded its ${deadlineMillis}ms deadline"
             null
         } catch (failure: ExecutionException) {
-            lastFailure = "Alarm inventory failed: ${describe(failure.cause ?: failure)}"
+            val cause = failure.cause ?: failure
+            if (cause is Error) throw cause
+            lastFailure = "Alarm inventory failed: ${describe(cause)}"
             null
         } catch (cancelled: CancellationException) {
             // Caller cancellation is not an inventory failure. The worker,
