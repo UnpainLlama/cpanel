@@ -3,7 +3,6 @@ package com.unpainllama.cpanel.shared
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -134,7 +133,6 @@ class GateCallbackRunnerTest {
             release.countDown()
             executor.shutdownNow()
         }
-        assertFalse(executor.isTerminated.not() && executor.isShutdown.not())
     }
 
     private fun callbacks(
