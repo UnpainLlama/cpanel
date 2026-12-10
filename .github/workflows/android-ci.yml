@@ -47,7 +47,7 @@ jobs:
 
       - name: Run unit tests and build debug APKs
         run: |
-          sh ./gradlew --no-daemon --stacktrace \
+          sh ./gradlew --no-daemon --stacktrace --info \
             :cpanel-contract:testDebugUnitTest \
             :cpanel-app:assembleDebug \
             :cpanel-shared:assembleDebug \
