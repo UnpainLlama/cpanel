@@ -70,6 +70,8 @@ internal class GateRecordStore(context: Context) {
     @Volatile private var currentJournalAligned = false
     @Volatile private var currentPanelInstanceId: String? = null
     @Volatile private var initialized = false
+    @Volatile var lastFailure: String? = null
+        private set
 
     private var nextAckSequence = 1L
     private var reservedAckThrough = 0L
@@ -360,8 +362,15 @@ internal class GateRecordStore(context: Context) {
     }
 
     private fun ensureDirectories(): Boolean {
-        return (controlDir.isDirectory || controlDir.mkdirs()) &&
-            (initializationDir.isDirectory || initializationDir.mkdirs())
+        if (!controlDir.isDirectory && !controlDir.mkdirs()) {
+            lastFailure = "Cannot create gate directory: " + controlDir.absolutePath
+            return false
+        }
+        if (!initializationDir.isDirectory && !initializationDir.mkdirs()) {
+            lastFailure = "Cannot create initialization directory: " + initializationDir.absolutePath
+            return false
+        }
+        return true
     }
 
     private fun publish(
@@ -445,8 +454,15 @@ internal class GateRecordStore(context: Context) {
         val bytes = try {
             file.openRead().use { it.readBytes() }
         } catch (_: java.io.FileNotFoundException) {
-            return if (file.baseFile.exists()) ReadRecord.Unreadable else ReadRecord.Missing
-        } catch (_: IOException) {
+            return if (file.baseFile.exists()) {
+                lastFailure = "AtomicFile base exists but cannot be opened: " + file.baseFile.name
+                ReadRecord.Unreadable
+            } else {
+                ReadRecord.Missing
+            }
+        } catch (error: IOException) {
+            lastFailure = "Read failed for " + file.baseFile.name + ": " +
+                error.javaClass.simpleName + ": " + (error.message ?: "no detail")
             return ReadRecord.Unreadable
         }
         return try {
@@ -478,7 +494,9 @@ internal class GateRecordStore(context: Context) {
             stream.write(envelope.toString().toByteArray(Charsets.UTF_8))
             file.finishWrite(stream)
             true
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            lastFailure = "AtomicFile write failed for " + file.baseFile.name + ": " +
+                error.javaClass.simpleName + ": " + (error.message ?: "no detail")
             if (stream != null) runCatching { file.failWrite(stream) }
             false
         }
@@ -488,7 +506,9 @@ internal class GateRecordStore(context: Context) {
         return try {
             file.delete()
             true
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            lastFailure = "AtomicFile delete failed for " + file.baseFile.name + ": " +
+                error.javaClass.simpleName + ": " + (error.message ?: "no detail")
             false
         }
     }
