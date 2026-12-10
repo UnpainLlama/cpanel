@@ -1,6 +1,6 @@
 # Section 3 — Shared Library and App Integration Contract
 
-**Status:** Draft 0.4 — inventory and PendingIntent identity contract clarified; implementation verification outstanding  
+**Status:** Draft 0.5 — alarm adapter outcomes and bounded inventory execution clarified; implementation verification outstanding
 **Platform:** Android, minimum API 24  
 **Related normative contract:** [Section 4 — Panel/App Protocol and State Contract](section-04-protocol.md)
 
@@ -323,6 +323,9 @@ enum class AlarmRegistrationResult {
     IDENTITY_NOT_DECLARED,
     INVENTORY_UNAVAILABLE,
     REGISTRY_WRITE_FAILED
+    REGISTRY_REBUILD_PENDING,
+    REGISTRY_UNSUPPORTED,
+    PLATFORM_SCHEDULING_FAILED
 }
 
 interface BackgroundGate {
@@ -356,7 +359,7 @@ API semantics:
 - `restore(validatedLaunch: ValidatedUserLaunch)` requires a non-null, unused, unexpired in-memory token issued only by GateLaunchValidator. The token is consumed exactly once. An invalid/consumed token performs no state write and returns a failed restore result with `persistence_result = NOT_ATTEMPTED`.
 - `retryPendingCleanup()` is suspendable and returns the non-null `CleanupResult` vocabulary from Section 4.3. Startup invokes it without blocking ordinary application entry; durable pending flags remain set until the work and flag-clear write both succeed.
 - `reportState(queryId: String, panelInstanceId: String, recoveryReceiptId: String?)` requires non-null, non-blank query and panel-instance IDs; the receipt ID is nullable and, when present, must be non-blank. It is suspendable and returns a non-null `StateReport`. `panelInstanceId` is required for Section 4.5 binding and receipt eligibility. Receipt outcomes are represented by `receipt_result`, not thrown exceptions. `turnOff(commandId: String)` does not take a panel-instance ID; TURN_OFF is accepted independently of panel binding.
-- `declaredAlarmInventory()` returns a non-null, immutable snapshot of the app's complete declared alarm identity set. It is a side-effect-free static declaration or deterministic pure function, may be called while OFF only after `GateCallbacks` registration, and must not start or schedule background work or perform I/O. It is never called from `attachBaseContext()`. Its execution is included in the library's two-second cleanup budget. An unregistered callback, exception, invalid/duplicate key or deadline overrun means inventory unavailable, never an empty inventory; alarm scheduling returns `INVENTORY_UNAVAILABLE` and cleanup remains incomplete where durable storage permits.
+- `declaredAlarmInventory()` returns a non-null, immutable snapshot of the app's complete declared alarm identity set. It is a side-effect-free static declaration or deterministic pure function, may be called while OFF only after `GateCallbacks` registration, and must not start or schedule background work or perform I/O. It is never called from `attachBaseContext()`. Because it is a non-suspending app function and cannot be safely interrupted by the caller, the library invokes it on a dedicated bounded worker/executor and waits only for the remaining inventory/cleanup deadline. On timeout, the library abandons and permanently disregards that invocation's result, reports inventory unavailable, and does not block the main thread or create an unbounded new thread per call; a late return cannot retroactively validate the inventory. Its execution is included in the library's two-second cleanup budget. An unregistered callback, exception, invalid/duplicate key or deadline overrun means inventory unavailable, never an empty inventory; alarm scheduling returns `INVENTORY_UNAVAILABLE` and cleanup remains incomplete where durable storage permits.
 - The callback methods are suspend functions returning Kotlin `Unit` (non-null). Both `onTurnedOff()` and `onRestored()` have the one-second hard deadline defined in Section 4.15; the library cancels the callback at its deadline and maps callback completion/failure/timeout to Section 4's `callback_result` values. The inventory declaration is not a suspend callback and is governed by the separate two-second cleanup budget.
 
 Exception and cancellation contract:
@@ -397,6 +400,9 @@ The shared-library distribution must include lint/static-analysis checks for the
 - App code attempts direct mutation of library-owned gate, journal, binding, AlarmRegistry or sentinel records.
 - The merged manifest omits required library permissions/components or changes their required protection.
 - An app's declared launcher component does not match the component used by launch validation.
+- The app does not register its `GateCallbacks` implementation on the required startup path before managed adapter use.
+
+A non-suspending inventory declaration cannot be forcibly cancelled safely. The implementation must execute it on a dedicated bounded worker/executor, wait no longer than the remaining inventory/cleanup deadline, abandon a timed-out invocation's result, and ignore any late return. It must not create an unbounded thread per invocation or block the main thread.
 
 Runtime checks must fail closed where a required invariant cannot be established. Static analysis is not a substitute for runtime gate checks: reflection, manifest merging, SDK behavior and dynamic registration can evade static detection.
 
@@ -423,9 +429,9 @@ Before this section can be frozen, implementation review must confirm:
 - The base Application and ContentProvider ordering are valid on API 24 and later.
 - The app's merged manifest enforces same-signature access and the single-process requirement.
 - Every background entry point used by the app has a library adapter or a documented, testable exclusion.
-- AlarmRegistry write-before-schedule, explicit caller errors for undeclared/unavailable inventory and registry-write failure, PendingIntent identity round-trip, inventory-based rebuild in NORMAL and OFF, side-effect-free inventory declaration, bounded OFF cancellation, durable cleanup_pending clearing after complete cancellation, and unsupported-schema handling are verified.
+- AlarmRegistry write-before-schedule, explicit caller outcomes for undeclared/unavailable inventory, registry-rebuild-pending, unsupported registry, registry-write failure and platform scheduling failure, PendingIntent identity round-trip, inventory-based rebuild in NORMAL and OFF, side-effect-free bounded inventory declaration, bounded OFF cancellation, durable cleanup_pending clearing after complete cancellation, callback registration lint, and unsupported-schema handling are verified.
 - OFF callback, cleanup, activity closure and final persistence follow the concurrency and time budgets in Section 4.15.
-- The library owns all gate records, AlarmRegistry persistence and initialization/recovery behavior.
+- The library owns all gate records, AlarmRegistry persistence and initialization/recovery behavior. GateCallbacks registration is required before managed adapter use.
 - The OFF screen appears for every blocked foreground entry, including failed validated NORMAL persistence and unavailable/unsupported storage, and exposes no alternate restoration path.
 - App update preserves OFF; validated launcher launch is the only restoration path.
 - The proposed Kotlin signatures in 3.14 are reconciled line-by-line with actual source declarations and compiled callers before the shared library is released.
