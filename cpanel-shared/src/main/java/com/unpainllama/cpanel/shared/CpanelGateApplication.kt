@@ -17,13 +17,13 @@ abstract class CpanelGateApplication : Application() {
      */
     protected abstract fun createGateCallbacks(): GateCallbacks
 
-    override fun attachBaseContext(base: android.content.Context) {
+    final override fun attachBaseContext(base: android.content.Context) {
         super.attachBaseContext(base)
         CpanelGate.setPackageName(base.packageName)
         CpanelGate.initialize(base)
     }
 
-    override fun onCreate() {
+    final override fun onCreate() {
         super.onCreate()
         CpanelGate.registerCallbacks(createGateCallbacks())
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
@@ -46,5 +46,12 @@ abstract class CpanelGateApplication : Application() {
             override fun onActivityStopped(activity: Activity) = Unit
             override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
         })
+        onGateApplicationReady()
     }
+
+    /**
+     * App-specific Application initialization belongs here. GateCallbacks has
+     * already been registered before this hook is invoked.
+     */
+    protected open fun onGateApplicationReady() = Unit
 }
