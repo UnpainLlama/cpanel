@@ -1,0 +1,10 @@
+# Gradle and Android build output
+.gradle/
+**/build/
+local.properties
+*.iml
+.idea/
+.DS_Store
+
+# The wrapper JAR is reconstructed from the verified text payload by gradlew.
+gradle/wrapper/gradle-wrapper.jar
