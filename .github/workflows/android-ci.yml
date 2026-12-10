@@ -1,3 +1,4 @@
+# Compose Compiler plugin version is aligned with AGP 9.5's built-in Kotlin runtime.
 name: Android CI
 
 on:
