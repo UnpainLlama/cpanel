@@ -1,6 +1,6 @@
 # Section 3 — Shared Library and App Integration Contract
 
-**Status:** Draft 0.6 — alarm adapter failure outcomes and API-level identity verification clarified; implementation verification outstanding
+**Status:** Draft 0.7 — adapter outcomes reconciled across API and protocol; implementation verification outstanding
 **Platform:** Android, minimum API 24  
 **Related normative contract:** [Section 4 — Panel/App Protocol and State Contract](section-04-protocol.md)
 
@@ -147,7 +147,7 @@ The library provides an AlarmManager adapter backed by the versioned `AlarmRegis
 
 Each app supplies `declaredAlarmInventory()` as a static set or deterministic pure function with no side effects, scheduling, background work, network or storage I/O. The declaration must have unique, non-blank keys and stable identities. It may be evaluated while OFF, after `GateCallbacks` registration, and its execution counts against the two-second cleanup budget. It must never be called during `attachBaseContext()`. An unregistered callback, thrown exception, invalid entry or deadline overrun means the inventory is unavailable, never an empty set.
 
-The AlarmManager adapter accepts scheduling only for an identity that exactly matches an entry in the current declared inventory. Its adapter-local outcomes are `SCHEDULED`, `IDENTITY_NOT_DECLARED`, `INVENTORY_UNAVAILABLE`, `REGISTRY_REBUILD_PENDING`, `REGISTRY_UNSUPPORTED`, `REGISTRY_WRITE_FAILED`, and `PLATFORM_SCHEDULING_FAILED`. Each non-success outcome prevents reporting a scheduled alarm. The adapter durably writes/upserts the registry entry before invoking AlarmManager. A platform scheduling exception returns `PLATFORM_SCHEDULING_FAILED` and leaves the registry entry intact. These are adapter API results, not protocol response enums. The rebuild behavior, trusted-inventory assumption, and OFF cancellation/cleanup flag transitions are defined only in Section 4.10.
+The AlarmManager adapter accepts scheduling only for an identity that exactly matches an entry in the current declared inventory. Its adapter-local outcomes are `SCHEDULED`, `IDENTITY_NOT_DECLARED`, `INVENTORY_UNAVAILABLE`, `REGISTRY_REBUILD_PENDING`, `REGISTRY_UNSUPPORTED`, `REGISTRY_WRITE_FAILED`, and `PLATFORM_SCHEDULING_FAILED`. Undeclared identity, unavailable inventory, rebuild in progress, unsupported registry, or registry-write failure prevents the platform scheduling call. The adapter durably writes/upserts the registry entry before invoking AlarmManager. A successful platform scheduling call returns `SCHEDULED`; a non-fatal platform scheduling exception returns `PLATFORM_SCHEDULING_FAILED` and leaves the durable registry entry intact. These are adapter API results, not protocol response enums. The rebuild behavior, trusted-inventory assumption, and OFF cancellation/cleanup flag transitions are defined only in Section 4.10.
 
 The full `control-state/` directory, including AlarmRegistry, is excluded from backup and device transfer under Section 4.8. Alarm entries are not restored from backup. Alarms scheduled outside the library adapter are outside the guarantee and must be flagged by static analysis where detectable.
 
