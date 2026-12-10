@@ -53,11 +53,13 @@ class ProtectedCommandReceiver : BroadcastReceiver() {
             )
         }
 
-        val persisted = ProbeEventStore.record(context, event)
-        if (persisted) {
-            Log.i(TAG, "Transport probe recorded ${event.outcome}; action=$action")
+        val commitSucceeded = ProbeEventStore.record(context, event)
+        val evidence = "RECORD_COMMIT_RESULT=$commitSucceeded " +
+            "outcome=${event.outcome} action=$action correlationId=${event.correlationId}"
+        if (commitSucceeded) {
+            Log.i(TAG, evidence)
         } else {
-            Log.e(TAG, "Transport probe could not durably record receiver delivery")
+            Log.e(TAG, evidence + " (no durable receipt is established)")
         }
     }
 
