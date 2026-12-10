@@ -1,6 +1,8 @@
 package com.unpainllama.cpanel.shared
 
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -37,6 +39,19 @@ class GateCallbackRunnerTest {
             onRestore = {}
         ))
         assertEquals("TIMED_OUT", timeoutRunner.onTurnedOff())
+    }
+
+    @Test
+    fun callerCancellationPropagatesFromAppCallback() = runBlocking {
+        val runner = GateCallbackRunner(callbackDeadlineMillis = 1_000L)
+        runner.register(callbacks(
+            onOff = { delay(Long.MAX_VALUE) },
+            onRestore = {}
+        ))
+        val callback = launch { runner.onTurnedOff() }
+        delay(20L)
+        callback.cancelAndJoin()
+        assertTrue(callback.isCancelled)
     }
 
     @Test
