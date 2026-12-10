@@ -1,6 +1,6 @@
 # Section 7 — Verification Plan and Acceptance Criteria
 
-**Status:** Draft 0.4 — inventory, API and traceability tests expanded; execution evidence not yet available  
+**Status:** Draft 0.5 — alarm adapter failure and registration coverage expanded; execution evidence not yet available  
 **Platform:** Android, minimum API 24  
 **Normative references:** Section 3 — Shared Library and App Integration Contract; Section 4 — Panel/App Protocol and State Contract
 
@@ -57,21 +57,22 @@ Every Section 3 subsection has at least one verification destination. The detail
 |---|---|
 | 3.1 Scope and invariants | Global invariants in 7.1.1; API-01; RES-02–RES-10; PRO-09–PRO-12. |
 | 3.2 Component responsibilities | INT-01–INT-09; PRO-01–PRO-04; OFF-16. |
-| 3.3 Required app integration | INT-01–INT-09; INT-10–INT-19; OFF-01–OFF-16. |
+| 3.3 Required app integration | INT-01–INT-09; INT-10–INT-20; OFF-01–OFF-16. |
 | 3.4 Application startup and gate initialization | INT-01–INT-02; INIT-01–INIT-07; INIT-14; API-01. |
 | 3.5 Durable state and process-local latch | API-01; REL-01–REL-03; REL-08; REL-22. |
 | 3.6 Persisted storage ownership and recovery | INIT-01–INIT-18; REC-01–REC-16; REL-05, REL-07, REL-12. |
-| 3.7 Gate enforcement and adapters | OFF-01–OFF-28; INT-11–INT-13; REL-02–REL-03. |
+| 3.7 Gate enforcement and adapters | OFF-01–OFF-31; INT-11–INT-13, INT-20; REL-02–REL-03. |
 | 3.8 TURN_OFF execution | PRO-01, PRO-06, PRO-13; REL-01–REL-03, REL-07–REL-08, REL-16–REL-17, REL-22. |
 | 3.9 App callbacks and cleanup | OFF-13–OFF-14; RES-11–RES-12; REL-13–REL-14; API-06. |
 | 3.10 Activities and OFF screen | OFF-15; OFF-21–OFF-24; REL-15. |
 | 3.11 Validated restoration | RES-01–RES-12; PRO-20; REL-04, REL-13. |
 | 3.12 Startup retries and app update | INIT-02, INIT-09, INIT-13; OFF-14; REL-02–REL-04, REL-09, REL-11–REL-12, REL-16. |
 | 3.13 Messaging integration placeholder | Future scope only; no FCM-specific current-release acceptance test is required until messaging integration is promoted from placeholder to implementation scope. Existing routed messaging entry points are covered by OFF-09/OFF-16. |
-| 3.14 API and ownership boundary | API-01–API-06; OFF-17–OFF-28; PRO-02, PRO-04, PRO-18. |
-| 3.15 Static analysis and runtime validation | INT-10–INT-19; OFF-01–OFF-16; RES-02–RES-08. |
+| 3.14 API and ownership boundary | API-01–API-06; OFF-17–OFF-31; PRO-02, PRO-04, PRO-18. |
+| 3.15 Static analysis and runtime validation | INT-10–INT-20; OFF-01–OFF-16; RES-02–RES-08. |
 | 3.16 Explicit limitations | OFF-16, OFF-19; REL-10, REL-20; 7.8 physical-device scenarios. |
 | 3.17 Section 3 review checklist | Aggregate evidence from INT, INIT, OFF, RES, PRO, REL and 7.8; source/build reconciliation remains blocked until those project files exist. |
+
 ## 7.2 Integration and packaging
 
 **Purpose:** prove that each app is actually wired to the shared library and that Android enforces the intended package boundary.
@@ -97,6 +98,7 @@ Every Section 3 subsection has at least one verification destination. The detail
 | INT-17 | Lint rule: direct record mutation | Negative fixture directly mutates GateRecord/AckJournal/PanelBindingRecord/AlarmRegistry/sentinel and is flagged; library-owned access passes. |
 | INT-18 | Lint rule: merged-manifest permission/component integrity | Negative fixture removes or weakens a required merged-manifest permission/component and is flagged; compliant merged manifest passes. |
 | INT-19 | Lint rule: launcher component mismatch | Negative fixture's declared launcher differs from the validator's expected component and is flagged; matching fixture passes. |
+| INT-20 | Lint rule: missing GateCallbacks registration | Negative fixture does not register a GateCallbacks implementation before managed adapter use and is flagged; compliant fixture registers the callbacks at the prescribed startup point before inventory or adapter calls. |
 
 **Acceptance:** every participating app passes the positive integration tests and the negative permission/process checks. A source manifest inspection alone is insufficient; INT-03 and INT-09 use the final merged manifest from the packaged APK.
 
@@ -177,7 +179,7 @@ Additional recovery guard: INIT-16 verifies the Section 4.10 unsupported-AckJour
 | OFF-04 | AlarmManager registration | AlarmRegistry entry is durably written before scheduling. A registry-write failure returns REGISTRY_WRITE_FAILED to the caller and prevents platform scheduling. Stable identities reproduce the same cancellation token after process death. |
 | OFF-05 | AlarmManager OFF cancellation | Registered alarms are cancelled. Entries are removed only after successful cancellation. Repeated cancellation is harmless. |
 | OFF-06 | AlarmManager interruption | Kill the process after platform cancellation but before registry update. Retry repeats cancellation and eventually durably clears the registry and pending flag. |
-| OFF-07 | AlarmRegistry unsupported | Unsupported registry bytes remain untouched and registry-backed scheduling/cancellation is refused. Its failure does not change GateRecord/AckJournal authority; alarm deliveries while OFF remain gated. |
+| OFF-07 | AlarmRegistry unsupported | Unsupported registry bytes remain untouched and registry-backed scheduling/cancellation returns REGISTRY_UNSUPPORTED. While OFF, cleanup_pending is durably set and cleanup_result is INCOMPLETE; if the pending-flag write fails, the operation reports INCOMPLETE as a secondary diagnostic without fabricating a durable flag. GateRecord/AckJournal authority is unchanged; alarm deliveries while OFF remain gated. |
 | OFF-08 | Started/bound services | Service entry and restart paths check the gate before app code. OFF prevents ordinary service work. |
 | OFF-09 | Manifest and dynamic receivers | Receivers check the gate before app logic or follow-up scheduling. Delivery while OFF exits without app work. |
 | OFF-10 | JobScheduler or other app scheduler | Any supported adapter gates execution. Direct unsupported use is detected by lint and rejected from the integration baseline. |
@@ -197,8 +199,11 @@ Additional recovery guard: INIT-16 verifies the Section 4.10 unsupported-AckJour
 | OFF-24 | OFF-screen close removes task | Closing the library-owned OFF screen finishes/removes the app task; the task switcher does not retain an ordinary app activity behind it. |
 | OFF-25 | Symmetric inventory trust and OFF completion | Rebuild a missing/corrupt registry in NORMAL and OFF. NORMAL persists the validated inventory as the scheduling baseline without setting cleanup_pending. OFF cancels the union of every declared identity and every identity in any previously valid registry; after all cancellations and durable registry/pending-flag writes succeed, cleanup_pending clears and cleanup_result is COMPLETE while persisted_state remains OFF. |
 | OFF-26 | Registration outside declared inventory | Attempt to schedule an identity not present in the validated inventory. Adapter returns IDENTITY_NOT_DECLARED and does not invoke AlarmManager. |
-| OFF-27 | Inventory unavailable is not empty | Attempt registry rebuild/scheduling before callback registration and with declaredAlarmInventory() throwing/returning invalid data. Treat inventory as unavailable, never as an empty set; return INVENTORY_UNAVAILABLE, refuse scheduling and report incomplete cleanup while OFF. |
-| OFF-28 | PendingIntent identity round-trip | Round-trip and cancel each supported PendingIntent kind. Verify requestCode and all Intent filter identity fields including identifier; identifier is null for API 24–28 and exact from API 29 onward. ACTIVITY covers getActivity/getActivities; FOREGROUND_SERVICE is exercised only on API 26+. Cancellation reconstructs the same token and leaves distinct identities untouched. |
+| OFF-27 | Inventory unavailable, invalid or over deadline | Attempt registry rebuild/scheduling before callback registration; with declaredAlarmInventory() throwing or returning invalid data; and with a deliberately blocking non-suspending declaration that exceeds the remaining inventory/cleanup deadline. Treat each as INVENTORY_UNAVAILABLE, never as an empty set; refuse scheduling and report incomplete cleanup while OFF. Verify the call runs on a dedicated bounded worker, the timed-out result is abandoned/ignored if it later returns, the main thread is not blocked, and no unbounded replacement thread is created. |
+| OFF-28 | PendingIntent identity round-trip | Round-trip and cancel each supported PendingIntent kind. Verify requestCode and all Intent filter identity fields including identifier; identifier is null on API 24–28 and exact from API 29 onward. For `getActivities()`, create a multi-Intent PendingIntent and verify reconstruction/cancellation using the recorded final Intent matching key. Run on every API level in the supported matrix and record the exact API level, build fingerprint, retrieval/equality result and cancellation result; do not infer behavior across API levels. ACTIVITY covers both `getActivity()` and `getActivities()`; FOREGROUND_SERVICE is exercised only on API 26+. If reconstruction from the final Intent does not match on an API level, the adapter must not enable that path there until the identity representation is extended and verified. |
+| OFF-29 | Platform scheduling failure retains registry entry | Persist the identity, then inject an AlarmManager scheduling failure. For exact-alarm scheduling on API 31+ when required special access is absent/revoked, exercise the real SecurityException path where test permissions permit. Adapter returns PLATFORM_SCHEDULING_FAILED, keeps the registry entry, does not claim SCHEDULED, and a later retry/cancellation using the same identity remains idempotent. |
+| OFF-30 | Registry rebuild pending outcome | Hold a registry rebuild between inventory validation and durable completion. A schedule request during this window returns REGISTRY_REBUILD_PENDING and does not invoke AlarmManager. After durable rebuild, the same declared identity may proceed through normal registration. |
+| OFF-31 | Valid registry OFF cancellation of prior-version entries | Populate a valid registry with identities no longer declared by the current version. On OFF, cancel every registered identity plus every currently declared identity; remove only successfully cancelled entries and clear cleanup_pending only after the registry is durably empty and the pending-flag clear succeeds. |
 
 **Acceptance:** while OFF, no test-managed entry point invokes app background logic or schedules replacement work. A callback/cleanup failure remains visible through the durable pending flags. The test report distinguishes successful cancellation from a delivery that was merely blocked by the runtime gate.
 
