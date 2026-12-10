@@ -300,12 +300,12 @@ data class GateSnapshot(
 
 data class AlarmIdentity(
     val key: String,
-    val pendingIntentKind: PendingIntentKind,
+    val pendingIntentKind: PendingIntentKind, // BROADCAST, SERVICE, ACTIVITY or FOREGROUND_SERVICE
     val requestCode: Int,
     val action: String?,
     val dataUri: String?,
     val mimeType: String?,
-    val intentIdentifier: String?,
+    val intentIdentifier: String?, // null before API 29; otherwise exact Intent.identifier
     val packageName: String?,
     val componentName: String?,
     val categories: Set<String>
@@ -370,7 +370,7 @@ Exception and cancellation contract:
 
 Result types are projections of Section 4's response contract, not independent enum vocabularies. `TurnOffResult`, `RestoreResult` and `StateReport` expose the applicable fields defined in Section 4.3–4.6. `CleanupResult` uses exactly `NOT_REQUIRED`, `COMPLETE` or `INCOMPLETE`, matching `cleanup_result`.
 
-No Section 3 API may add a command, persisted operating state, response kind, result enum or restore path that is absent from Section 4.
+No Section 3 API may add a protocol command, persisted operating state, response kind, protocol result enum or restore path that is absent from Section 4. Adapter-local result values such as `AlarmRegistrationResult` are implementation API outcomes, not wire-protocol enums; their allowed values and effects are defined normatively in Section 4.10.
 
 
 ### Protocol vocabulary and reporting boundary
