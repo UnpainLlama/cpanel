@@ -90,6 +90,10 @@ fun DashboardScreen(viewModel: DashboardViewModel, onOpenApp: (String) -> Unit) 
         }
         lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
 
+        // The screen may enter composition after ON_RESUME has already fired.
+        // Perform an initial scan here as well as on subsequent resumes.
+        viewModel.refresh()
+
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
             runCatching { context.unregisterReceiver(packageReceiver) }
