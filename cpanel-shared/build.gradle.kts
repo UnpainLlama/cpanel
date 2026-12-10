@@ -11,4 +11,9 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 }
-dependencies { api(project(":cpanel-contract")) }
+dependencies {
+    api(project(":cpanel-contract"))
+    api("androidx.activity:activity-ktx:1.13.0")
+    api("androidx.lifecycle:lifecycle-runtime-ktx:2.11.1")
+    api("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2")
+}

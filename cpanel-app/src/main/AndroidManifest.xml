@@ -23,5 +23,14 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <receiver
+            android:name=".protocol.PanelProtocolResponseReceiver"
+            android:enabled="true"
+            android:exported="true"
+            android:permission="com.unpainllama.cpanel.permission.CONTROL">
+            <intent-filter>
+                <action android:name="com.unpainllama.cpanel.action.PROTOCOL_RESPONSE" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

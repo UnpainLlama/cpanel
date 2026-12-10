@@ -19,3 +19,4 @@ rootProject.name = "cpanel-android"
 
 include(":gate-library", ":receiver-probe", ":sender-probe")
 include(":cpanel-contract", ":cpanel-shared", ":cpanel-ui", ":cpanel-app")
+include(":participant-demo")

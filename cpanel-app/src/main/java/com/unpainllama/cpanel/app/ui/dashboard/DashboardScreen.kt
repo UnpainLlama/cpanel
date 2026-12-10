@@ -23,7 +23,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
@@ -57,6 +60,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.unpainllama.cpanel.app.dashboard.DashboardViewModel
+import com.unpainllama.cpanel.app.dashboard.ParticipantControlState
 import com.unpainllama.cpanel.app.participant.InstalledParticipant
 import com.unpainllama.cpanel.ui.theme.CpanelColors
 
@@ -67,6 +71,7 @@ fun DashboardScreen(viewModel: DashboardViewModel, onOpenApp: (String) -> Unit) 
     val context = androidx.compose.ui.platform.LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var searchQuery by rememberSaveable { mutableStateOf("") }
+    var pendingOffPackage by rememberSaveable { mutableStateOf<String?>(null) }
 
     DisposableEffect(context, lifecycleOwner, viewModel) {
         val packageEvents = IntentFilter().apply {
@@ -86,15 +91,24 @@ fun DashboardScreen(viewModel: DashboardViewModel, onOpenApp: (String) -> Unit) 
         )
 
         val lifecycleObserver = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) viewModel.refresh()
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    viewModel.setPanelActive(true)
+                    viewModel.refresh()
+                }
+                Lifecycle.Event.ON_PAUSE -> viewModel.setPanelActive(false)
+                else -> Unit
+            }
         }
         lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
 
         // The screen may enter composition after ON_RESUME has already fired.
         // Perform an initial scan here as well as on subsequent resumes.
+        viewModel.setPanelActive(true)
         viewModel.refresh()
 
         onDispose {
+            viewModel.setPanelActive(false)
             lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
             runCatching { context.unregisterReceiver(packageReceiver) }
         }
@@ -106,6 +120,28 @@ fun DashboardScreen(viewModel: DashboardViewModel, onOpenApp: (String) -> Unit) 
             it.label.contains(searchQuery, ignoreCase = true) ||
                 it.packageName.contains(searchQuery, ignoreCase = true)
         }
+    }
+
+    if (pendingOffPackage != null) {
+        val pendingParticipant = uiState.participants.firstOrNull {
+            it.packageName == pendingOffPackage
+        }
+        AlertDialog(
+            onDismissRequest = { pendingOffPackage = null },
+            title = { Text("Turn OFF " + (pendingParticipant?.label ?: "this app") + "?") },
+            text = {
+                Text("The participating app will close its activities and block normal entry. It can only return to NORMAL when you deliberately launch it from its own home-screen icon or its launcher entry. CPANEL cannot remotely restore it.")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingOffPackage?.let(viewModel::turnOff)
+                    pendingOffPackage = null
+                }) { Text("Turn OFF") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingOffPackage = null }) { Text("Cancel") }
+            }
+        )
     }
 
     Scaffold(
@@ -165,7 +201,12 @@ fun DashboardScreen(viewModel: DashboardViewModel, onOpenApp: (String) -> Unit) 
                     EmptyState(searchQuery.isNotBlank(), uiState.isLoading)
                 }
                 else -> items(filteredParticipants, key = InstalledParticipant::packageName) { participant ->
-                    ParticipantCard(participant) { onOpenApp(participant.packageName) }
+                    ParticipantCard(
+                        participant = participant,
+                        controlState = uiState.controlStates[participant.packageName] ?: ParticipantControlState(),
+                        onOpenApp = { onOpenApp(participant.packageName) },
+                        onTurnOff = { pendingOffPackage = participant.packageName }
+                    )
                 }
             }
         }
@@ -217,65 +258,134 @@ private fun PermissionWarning() {
 }
 
 @Composable
-private fun ParticipantCard(participant: InstalledParticipant, onClick: () -> Unit) {
+private fun ParticipantCard(
+    participant: InstalledParticipant,
+    controlState: ParticipantControlState,
+    onOpenApp: () -> Unit,
+    onTurnOff: () -> Unit
+) {
     ElevatedCard(
-        onClick = onClick,
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.elevatedCardColors(containerColor = CpanelColors.ElevatedSurface)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 15.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            if (participant.icon != null) {
-                Image(
-                    bitmap = participant.icon.asImageBitmap(),
-                    contentDescription = null,
-                    modifier = Modifier.size(48.dp).clip(RoundedCornerShape(13.dp))
-                        .background(MaterialTheme.colorScheme.surface)
-                )
-            } else {
-                Box(
-                    modifier = Modifier.size(48.dp).clip(RoundedCornerShape(13.dp))
-                        .background(MaterialTheme.colorScheme.surface),
-                    contentAlignment = Alignment.Center
-                ) {
-                    AppGridGlyph(modifier = Modifier.size(22.dp), tint = MaterialTheme.colorScheme.primary)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                if (participant.icon != null) {
+                    Image(
+                        bitmap = participant.icon.asImageBitmap(),
+                        contentDescription = null,
+                        modifier = Modifier.size(48.dp).clip(RoundedCornerShape(13.dp))
+                            .background(MaterialTheme.colorScheme.surface)
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier.size(48.dp).clip(RoundedCornerShape(13.dp))
+                            .background(MaterialTheme.colorScheme.surface),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AppGridGlyph(modifier = Modifier.size(22.dp), tint = MaterialTheme.colorScheme.primary)
+                    }
                 }
-            }
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(
-                    participant.label,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    participant.packageName,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Surface(color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f), shape = CircleShape) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
                     Text(
-                        "DISCOVERED",
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                        color = MaterialTheme.colorScheme.primary,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.7.sp
+                        participant.label,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        participant.packageName,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (controlState.isBusy) {
+                    CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                } else {
+                    Icon(
+                        Icons.Default.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
-            Icon(
-                Icons.Default.KeyboardArrowRight,
-                contentDescription = "Open " + participant.label,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+
+            Surface(
+                color = when {
+                    controlState.primaryStatus == "CONFIRMED_NORMAL" ->
+                        CpanelColors.NormalContainer
+                    controlState.primaryStatus == "CONFIRMED_OFF" ->
+                        CpanelColors.OffContainer
+                    controlState.primaryStatus.contains("UNAVAILABLE") ||
+                        controlState.primaryStatus.contains("UNSUPPORTED") ->
+                        CpanelColors.ErrorContainer
+                    else -> MaterialTheme.colorScheme.surface
+                },
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Text(
+                        controlState.primaryStatus.replace('_', ' '),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        "Authority: " + controlState.authority.replace('_', ' ') +
+                            "  •  Reachability: " + controlState.reachability.replace('_', ' '),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    controlState.detail?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall)
+                    }
+                    controlState.acknowledgedAt?.let { timestamp ->
+                        Text(
+                            "Last response: " +
+                                java.text.DateFormat.getDateTimeInstance()
+                                    .format(java.util.Date(timestamp)),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button(
+                    onClick = onTurnOff,
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !controlState.isBusy && controlState.primaryStatus != "CONFIRMED_OFF"
+                ) {
+                    Text("Turn OFF")
+                }
+            }
+            if (controlState.primaryStatus == "CONFIRMED_NORMAL") {
+                TextButton(onClick = onOpenApp, enabled = !controlState.isBusy) {
+                    Text("Open app")
+                }
+            } else {
+                Text(
+                    "To restore this app, launch it from its own home-screen icon. CPANEL has no remote ON command.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
         }
     }
 }
