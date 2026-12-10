@@ -8,11 +8,13 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.util.UUID
@@ -26,9 +28,11 @@ object CpanelGate : BackgroundGate {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val activities = CopyOnWriteArraySet<android.app.Activity>()
+    private val callbackRunner = GateCallbackRunner()
+    private val transitionMutex = Mutex()
+    private val callbackMutex = Mutex()
 
     @Volatile private var store: GateRecordStore? = null
-    @Volatile private var callbacks: GateCallbacks? = null
     @Volatile private var runtimeGateClosed = true
     @Volatile private var storePackageName: String? = null
     @Volatile private var initializationError: String? = null
@@ -64,6 +68,7 @@ object CpanelGate : BackgroundGate {
             append("; executionGateClosed=").append(current.executionGateClosed)
             append("; initialized=").append(current.initialized)
             append("; storageDiagnostic=").append(failure ?: "none")
+            append("; callbackDiagnostic=").append(callbackRunner.lastFailure ?: "none")
         }
     }
 
@@ -72,9 +77,18 @@ object CpanelGate : BackgroundGate {
     }
 
     internal fun registerCallbacks(value: GateCallbacks) {
-        callbacks = value
-        retryPendingCallbacks()
+        callbackRunner.register(value)
+        // Registration is deliberately separate from attachBaseContext().
+        // It may trigger retries, but never blocks ordinary app startup.
+        scope.launch { retryPendingCallbacks() }
     }
+
+    /**
+     * Called by library-owned adapters only after callback registration.
+     * Inventory lookup is never part of synchronous gate initialization.
+     */
+    internal suspend fun declaredAlarmInventory(): Set<AlarmIdentity>? =
+        callbackRunner.declaredAlarmInventory()
 
     override fun isOff(): Boolean = runtimeGateClosed
 
@@ -98,12 +112,22 @@ object CpanelGate : BackgroundGate {
 
     override fun isInitialized(): Boolean = store?.snapshot()?.initialized == true
 
-    override suspend fun turnOff(commandId: String): TurnOffResult {
+    override suspend fun turnOff(commandId: String): TurnOffResult =
+        transitionMutex.withLock {
+            turnOffLocked(commandId)
+        }
+
+    private suspend fun turnOffLocked(commandId: String): TurnOffResult {
         require(commandId.isNotBlank()) { "commandId must not be blank" }
         runtimeGateClosed = true
 
         val stateStore = store
         if (stateStore == null) {
+            // Best-effort app-side stop still runs while fail-closed storage
+            // recovery is unavailable. No durable OFF claim is made.
+            val callbackResult = callbackMutex.withLock {
+                callbackRunner.onTurnedOff()
+            }
             closeTrackedActivities()
             val response = buildResponse(
                 responseKind = "COMMAND_ACK",
@@ -112,36 +136,71 @@ object CpanelGate : BackgroundGate {
                 transitionType = "TURN_OFF",
                 commandResult = "FAILED",
                 persistenceResult = "FAILED",
-                callbackResult = "NOT_REQUIRED",
+                callbackResult = callbackResult,
                 cleanupResult = "NOT_REQUIRED",
                 ackSequence = null,
                 ackDurable = false,
                 receiptResult = null
             )
             return TurnOffResult(
-                "FAILED", "FAILED", "NOT_REQUIRED", CleanupResult.NOT_REQUIRED,
+                "FAILED", "FAILED", callbackResult, CleanupResult.NOT_REQUIRED,
                 snapshot(), response.toString()
             )
         }
 
         val before = stateStore.snapshot().record
         val alreadyOff = before?.state == PersistedState.OFF
-        val persistenceSucceeded = if (alreadyOff) {
+
+        // Make the initial write attempt first. If it fails, the app callback
+        // and the bounded read/write retry below run concurrently as required
+        // by Section 4.15.
+        val initialPersistenceSucceeded = if (alreadyOff) {
             true
         } else {
-            persistOffWithRetries(stateStore, commandId)
-        }
-
-        var callbackResult = "NOT_REQUIRED"
-        if (persistenceSucceeded) {
-            val current = stateStore.snapshot().record
-            if (current?.offCallbackPending == true) {
-                callbackResult = runCallback(off = true)
-                if (callbackResult == "COMPLETE") {
-                    withContext(Dispatchers.IO) {
-                        stateStore.updateGate { it.copy(offCallbackPending = false) }
+            withTimeoutOrNull(500L) {
+                withContext(Dispatchers.IO) {
+                    stateStore.updateGate { record ->
+                        record.copy(
+                            state = PersistedState.OFF,
+                            stateRevision = record.stateRevision + 1L,
+                            lastTransitionId = commandId,
+                            lastStateChangeAt = System.currentTimeMillis(),
+                            offCallbackPending = true
+                        )
                     }
                 }
+            } ?: false
+        }
+
+        val (persistenceSucceeded, callbackResult) = callbackMutex.withLock {
+            coroutineScope {
+                val persistence = async {
+                    if (initialPersistenceSucceeded) {
+                        true
+                    } else {
+                        retryOffPersistence(stateStore, commandId)
+                    }
+                }
+                val callbackRequired = !alreadyOff || before?.offCallbackPending == true
+                val callback = async {
+                    if (callbackRequired) callbackRunner.onTurnedOff()
+                    else "NOT_REQUIRED"
+                }
+
+                val persisted = persistence.await()
+                val callbackOutcome = callback.await()
+
+                // The callback may complete before the retry write establishes
+                // the durable OFF record. Clear the pending flag only after
+                // both conditions are true and the clear itself is durable.
+                if (persisted && callbackOutcome == "COMPLETE") {
+                    withContext(Dispatchers.IO) {
+                        stateStore.updateGate {
+                            if (it.offCallbackPending) it.copy(offCallbackPending = false) else it
+                        }
+                    }
+                }
+                persisted to callbackOutcome
             }
         }
 
@@ -176,25 +235,10 @@ object CpanelGate : BackgroundGate {
         )
     }
 
-    private suspend fun persistOffWithRetries(
+    private suspend fun retryOffPersistence(
         stateStore: GateRecordStore,
         commandId: String
     ): Boolean {
-        val initial = withTimeoutOrNull(500L) {
-            withContext(Dispatchers.IO) {
-                stateStore.updateGate { record ->
-                    record.copy(
-                        state = PersistedState.OFF,
-                        stateRevision = record.stateRevision + 1L,
-                        lastTransitionId = commandId,
-                        lastStateChangeAt = System.currentTimeMillis(),
-                        offCallbackPending = true
-                    )
-                }
-            }
-        } ?: false
-        if (initial) return true
-
         // The retry cycle is read-then-write at the defined elapsed targets.
         // Each bounded attempt refreshes the durable view before writing.
         val retryStart = System.nanoTime()
@@ -278,7 +322,12 @@ object CpanelGate : BackgroundGate {
         return StateReport(snapshot(), response.toString())
     }
 
-    override suspend fun restore(validatedLaunch: ValidatedUserLaunch): RestoreResult {
+    override suspend fun restore(validatedLaunch: ValidatedUserLaunch): RestoreResult =
+        transitionMutex.withLock {
+            restoreLocked(validatedLaunch)
+        }
+
+    private suspend fun restoreLocked(validatedLaunch: ValidatedUserLaunch): RestoreResult {
         if (!validatedLaunch.consume()) return restoreFailure("NOT_ATTEMPTED")
         val stateStore = store ?: return restoreFailure("FAILED")
         val current = stateStore.snapshot()
@@ -301,13 +350,20 @@ object CpanelGate : BackgroundGate {
         }
         if (!persisted) return restoreFailure("FAILED")
 
-        // Open only after the NORMAL write is durable.
+        // Open only after the NORMAL write is durable. Hold the callback lock
+        // through its pending-flag write so a startup retry cannot execute the
+        // same app callback twice between completion and flag clearing.
         runtimeGateClosed = false
-        val callbackResult = runCallback(off = false)
-        if (callbackResult == "COMPLETE") {
-            withContext(Dispatchers.IO) {
-                stateStore.updateGate { it.copy(restorePending = false) }
+        val callbackResult = callbackMutex.withLock {
+            val outcome = callbackRunner.onRestored()
+            if (outcome == "COMPLETE") {
+                withContext(Dispatchers.IO) {
+                    stateStore.updateGate {
+                        if (it.restorePending) it.copy(restorePending = false) else it
+                    }
+                }
             }
+            outcome
         }
 
         val ackSequence = withContext(Dispatchers.IO) { stateStore.reserveAckSequence() }
@@ -356,35 +412,27 @@ object CpanelGate : BackgroundGate {
         }
     }
 
-    private suspend fun runCallback(off: Boolean): String {
-        val registered = callbacks ?: return "FAILED"
-        return try {
-            withTimeout(1_000L) {
-                if (off) registered.onTurnedOff() else registered.onRestored()
-            }
-            "COMPLETE"
-        } catch (_: TimeoutCancellationException) {
-            "TIMED_OUT"
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            "FAILED"
-        }
-    }
-
-    private fun retryPendingCallbacks() {
-        scope.launch {
-            val stateStore = store ?: return@launch
-            val record = stateStore.snapshot().record ?: return@launch
+    private suspend fun retryPendingCallbacks() {
+        callbackMutex.withLock {
+            val stateStore = store ?: return@withLock
+            val record = stateStore.snapshot().record ?: return@withLock
             if (record.offCallbackPending && record.state == PersistedState.OFF) {
-                val result = runCallback(off = true)
-                if (result == "COMPLETE") {
-                    stateStore.updateGate { it.copy(offCallbackPending = false) }
+                val outcome = callbackRunner.onTurnedOff()
+                if (outcome == "COMPLETE") {
+                    withContext(Dispatchers.IO) {
+                        stateStore.updateGate {
+                            if (it.offCallbackPending) it.copy(offCallbackPending = false) else it
+                        }
+                    }
                 }
             } else if (record.restorePending && record.state == PersistedState.NORMAL) {
-                val result = runCallback(off = false)
-                if (result == "COMPLETE") {
-                    stateStore.updateGate { it.copy(restorePending = false) }
+                val outcome = callbackRunner.onRestored()
+                if (outcome == "COMPLETE") {
+                    withContext(Dispatchers.IO) {
+                        stateStore.updateGate {
+                            if (it.restorePending) it.copy(restorePending = false) else it
+                        }
+                    }
                 }
             }
         }
