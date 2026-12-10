@@ -9,6 +9,12 @@ import android.os.Bundle
  * synchronously in attachBaseContext, before providers and app components.
  */
 abstract class CpanelGateApplication : Application() {
+    /**
+     * Return the app-owned callback contract. This factory runs in onCreate(),
+     * after synchronous gate initialization and before app activity startup.
+     * It must only construct the callback object; alarm inventory is invoked
+     * later by the library's bounded worker, never during initialization.
+     */
     protected abstract fun createGateCallbacks(): GateCallbacks
 
     override fun attachBaseContext(base: android.content.Context) {
