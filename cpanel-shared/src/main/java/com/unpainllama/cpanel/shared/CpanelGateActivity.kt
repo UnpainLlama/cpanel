@@ -21,7 +21,7 @@ abstract class CpanelGateActivity : ComponentActivity() {
 
         val token = GateLaunchValidator.validate(this, intent, savedInstanceState)
         if (token == null) {
-            showOffScreen()
+            showOffScreen("LAUNCH_VALIDATION_REJECTED")
             return
         }
 
@@ -34,16 +34,17 @@ abstract class CpanelGateActivity : ComponentActivity() {
             ) {
                 onGateContentReady(null)
             } else {
-                showOffScreen()
+                showOffScreen("LAUNCH_RESTORE_FAILED")
             }
         }
     }
 
     protected abstract fun onGateContentReady(savedInstanceState: Bundle?)
 
-    private fun showOffScreen() {
+    private fun showOffScreen(reason: String) {
         if (isFinishing) return
         val blocker = Intent(this, CpanelOffActivity::class.java).apply {
+            putExtra(CpanelOffActivity.EXTRA_BLOCK_REASON, reason)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
         }
         runCatching { startActivity(blocker) }
