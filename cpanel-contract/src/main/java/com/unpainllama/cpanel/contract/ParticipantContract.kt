@@ -32,8 +32,9 @@ object ParticipantDiscoveryPolicy {
                     candidate.contractVersion == ParticipantContract.SUPPORTED_CONTRACT_VERSION
             }
             .distinctBy(ParticipantCandidate::packageName)
-            .sortedWith(
-                compareBy(String.CASE_INSENSITIVE_ORDER) { it.label }
-                    .thenBy { it.packageName }
-            )
+            .sortedWith(Comparator { first: ParticipantCandidate, second: ParticipantCandidate ->
+                val labelOrder = first.label.compareTo(second.label, ignoreCase = true)
+                if (labelOrder != 0) labelOrder
+                else first.packageName.compareTo(second.packageName)
+            })
 }
