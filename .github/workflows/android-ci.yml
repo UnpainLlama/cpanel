@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - "prototype/**"
+      - "feature/**"
   pull_request:
     branches:
       - main
@@ -21,7 +22,7 @@ jobs:
   build:
     name: Unit tests and debug APKs
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 35
 
     steps:
       - name: Check out source
@@ -42,9 +43,13 @@ jobs:
       - name: Set up Gradle and validate the wrapper
         uses: gradle/actions/setup-gradle@v6
 
-      - name: Run library unit tests and build both debug APKs
+      - name: Run unit tests and build debug APKs
         run: |
           sh ./gradlew --no-daemon --stacktrace \
+            :cpanel-contract:testDebugUnitTest \
+            :cpanel-app:assembleDebug \
+            :cpanel-shared:assembleDebug \
+            :cpanel-ui:assembleDebug \
             :gate-library:testDebugUnitTest \
             :receiver-probe:assembleDebug \
             :sender-probe:assembleDebug
@@ -54,6 +59,7 @@ jobs:
         with:
           name: cpanel-debug-apks
           path: |
+            cpanel-app/build/outputs/apk/debug/*.apk
             receiver-probe/build/outputs/apk/debug/*.apk
             sender-probe/build/outputs/apk/debug/*.apk
           if-no-files-found: error

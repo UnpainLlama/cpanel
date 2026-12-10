@@ -1,41 +1,39 @@
-# CPANEL Android prototype
+# CPANEL Android app suite
 
-This repository now contains a first Android implementation workspace for validating the protected command receiver and Android force-stop delivery behavior.
+CPANEL is the Android control-panel application for a family of participating replacement apps. The panel discovers installed participants through Android package metadata; installed package names are not hardcoded.
 
 ## Modules
 
-- `:gate-library`: library-owned signature permission, explicit command receiver, protocol-envelope validation, and a device-protected delivery recorder.
-- `:receiver-probe`: a small host app that installs the library receiver and displays its durable delivery count.
-- `:sender-probe`: a separate app that sends explicit `TURN_OFF` and `REPORT_STATE` test broadcasts.
+- **cpanel-app** — CPANEL application and installed-participant dashboard.
+- **cpanel-contract** — shared discovery identifiers and framework-independent filtering policy.
+- **cpanel-shared** — Android library included by participating apps; currently contributes the discovery marker and is the production shared-library implementation area.
+- **cpanel-ui** — shared dark Material 3 theme tokens and theme.
+- **gate-library**, **receiver-probe**, **sender-probe** — isolated protected-receiver transport experiment; these are not the production gate implementation.
 
-This is a **transport experiment**, not the production shared library. The receiver records valid/invalid envelopes but deliberately does not persist a GateRecord, close a runtime gate, cancel work, or send protocol acknowledgements.
+## Dashboard discovery
 
-## Build
+A participating app adds `:cpanel-shared` as a dependency. Its merged manifest exposes the CPANEL discovery marker. CPANEL queries only packages matching that marker, validates its signature permission and contract version, then displays the installed app label and icon. Package add/remove/change events and dashboard resume trigger a refresh.
 
-Prerequisites: JDK 17 and Android SDK Platform 37.2 (API 37). The project pins Android Gradle Plugin 9.5.0 and Gradle 9.6.1.
+There is no hardcoded list, seed inventory, manual registration flow or `QUERY_ALL_PACKAGES` request. Apps without the CPANEL shared-library marker are not participants and are not shown.
 
-On macOS/Linux, run:
+## Theme
 
-```sh
-sh ./gradlew :gate-library:testDebugUnitTest :receiver-probe:assembleDebug :sender-probe:assembleDebug
-```
-
-On Windows:
-
-```bat
-gradlew.bat :gate-library:testDebugUnitTest :receiver-probe:assembleDebug :sender-probe:assembleDebug
-```
-
-The checked-in wrapper JAR is stored as base64 text because this repository is initially documentation-only. The wrapper scripts reconstruct it locally and verify its published SHA-256 before execution. The generated binary JAR is ignored by Git.
-
-## Continuous integration
-
-GitHub Actions workflow `.github/workflows/android-ci.yml` runs on pushes to `main` and `prototype/**` branches, pull requests targeting `main`, and manual dispatch. It runs the library's debug unit tests, assembles both debug APKs, and uploads the APKs as a seven-day build artifact. A successful CI build does not replace signature-permission installation checks or physical-device force-stop delivery trials.
-
-Install the receiver APK **before** the sender APK. Both debug APKs must be built on the same machine so they use the same default Android debug-signing certificate; the receiver declares a signature-level permission and the sender requests it.
-
-See [the protected-receiver force-stop experiment](docs/prototype/protected-receiver-force-stop.md) for the manual device procedure and evidence template.
+The suite uses a fixed dark Material 3 foundation from `:cpanel-ui`, independent of the Android system appearance. CPANEL uses cobalt blue; participating apps may supply their own accent while retaining shared charcoal surfaces, typography and semantic status colours. See [the panel app and visual identity specification](docs/panel-app-and-visual-identity.md).
 
 ## Implementation boundary
 
-The action names, permission name, package names and receiver class in this prototype are implementation choices for the transport probe. Section 4 remains authoritative for command fields and protocol outcomes. The probe does not claim that force-stop delivery is reliable: only the receiver's durably recorded event count demonstrates delivery in a test run.
+The first dashboard slice provides participant discovery, search, refresh and launching a selected participating app. It does not yet implement the production `REPORT_STATE`/`TURN_OFF` client, GateRecord authority, acknowledgements, recovery receipts or the production OFF gate. The transport probe does not establish these capabilities. Implementation must follow Sections 3 and 4 before CPANEL can display confirmed operating states or enable control actions.
+
+## Build
+
+Prerequisites: JDK 17 and Android SDK Platform 37.2 (API 37).
+
+```sh
+sh ./gradlew :cpanel-contract:testDebugUnitTest :cpanel-app:assembleDebug :cpanel-shared:assembleDebug :cpanel-ui:assembleDebug :gate-library:testDebugUnitTest :receiver-probe:assembleDebug :sender-probe:assembleDebug
+```
+
+GitHub Actions runs the discovery policy unit tests and builds the app, shared modules and probe APKs. Build success does not replace real-device verification.
+
+## Transport probe
+
+The protected receiver and force-stop experiment is documented in [docs/prototype/protected-receiver-force-stop.md](docs/prototype/protected-receiver-force-stop.md). It remains separate from the production shared library.

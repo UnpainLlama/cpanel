@@ -1,6 +1,6 @@
 # Section 3 — Shared Library and App Integration Contract
 
-**Status:** Draft 0.6 — adapter gate-closure and registry-reconciliation outcomes clarified; implementation verification outstanding
+**Status:** Draft 0.7 — adapter gate-closure, registry-reconciliation and installed-participant discovery clarified; implementation verification outstanding
 **Platform:** Android, minimum API 24  
 **Related normative contract:** [Section 4 — Panel/App Protocol and State Contract](section-04-protocol.md)
 
@@ -24,18 +24,29 @@ The system has one purpose: allow the panel to request that a participating app 
 
 | Component | Owns | Must not own |
 |---|---|---|
-| Panel app | App discovery, user controls, consequence warnings, command dispatch, response validation, per-app display, local identity/order tracking and recovery-event receipt workflow | Directly enforcing another app's background gate or sending a restore command |
+| Panel app | Installed-participant discovery from the CPANEL manifest marker (without a hardcoded package list or broad package visibility), user controls, consequence warnings, command dispatch, response validation, per-app display, local identity/order tracking and recovery-event receipt workflow | Directly enforcing another app's background gate or sending a restore command |
 | Shared library | Gate persistence and reads, process-local gate latch, protocol receiver, storage recovery, background-work adapters, cleanup orchestration, OFF screen, launcher validation, restore orchestration, state reporting | App-specific business logic or assumptions about what user data must be saved |
 | Participating app | App-specific callback logic, registration/configuration of managed work, consequence metadata, launcher activity and app-specific integration of library adapters | Duplicating the gate state machine, writing gate records independently or bypassing the gate for background work |
 | Android platform | Process/activity lifecycle, protected broadcasts, package installation/update lifecycle, WorkManager and system scheduling primitives | Guaranteeing that arbitrary third-party SDK work is controlled by this library |
 
 The app may provide app-specific information and behavior. The library owns the common OFF/restore enforcement path and the shared UI used when a user opens an app that remains OFF.
 
+### 3.2.1 Installed-participant discovery
+
+The panel must discover participating apps from the Android package manager. It must not maintain a hardcoded package-name inventory, seeded app list or remote package allowlist.
+
+The shared library contributes a no-op exported manifest receiver named ParticipantDiscoveryMarkerReceiver with the intent action com.unpainllama.cpanel.action.DISCOVER_PARTICIPANT, protected by com.unpainllama.cpanel.permission.CONTROL. The receiver declares metadata com.unpainllama.cpanel.PARTICIPANT_CONTRACT_VERSION = 1. Its purpose is package-manager discovery only; the panel must not broadcast the discovery action. The actual message receiver and protocol commands remain as defined in Section 4.
+
+The panel declares an intent-based queries entry for the discovery action and queries matching broadcast receivers. It accepts only installed packages whose marker is enabled and exported, whose application is enabled, whose receiver requires the exact shared signature permission, and whose marker contract version is supported. The panel excludes itself, de-duplicates by package name and obtains labels/icons from PackageManager. It must not request QUERY_ALL_PACKAGES.
+
+The panel refreshes discovery when it becomes active, when it receives package add/remove/change/replace events while active, and on an explicit user refresh. Discovery identifies a candidate participant only. It does not establish reachability, operating state or authority; those are determined independently under Section 4. A discovered app's state must not be displayed as NORMAL or OFF until the required REPORT_STATE response has been processed under Section 4.7.
+
 ## 3.3 Required app integration
 
 Every participating app must:
 
 - Depend on the compatible shared-library version and declare the required library components and same-signature permission through its merged manifest.
+- Include the shared library's installed-participant discovery marker in the merged manifest, including its enabled/exported receiver, exact signature permission and supported participant-contract metadata. The panel uses this marker for package-manager discovery; apps must not create a separate registration database.
 - Extend the shared-library base `Application` class. A custom app `Application` must extend that base class rather than bypassing it.
 - Use the device-protected gate initialization path before any app component can schedule or execute background work.
 - Register the app's `GateCallbacks` implementation before any managed alarm registration is attempted. Gate initialization in `attachBaseContext()` must not invoke app callbacks or read the alarm inventory; inventory access occurs only after callback registration, as specified in Section 4.10.
