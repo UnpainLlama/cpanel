@@ -300,7 +300,7 @@ internal class GateRecordStore(context: Context) {
         nextAckSequence = 1L
         reservedAckThrough = 0L
         publish(record, StorageResult.AVAILABLE, true, null, true)
-        snapshotLocked()
+        return snapshotLocked()
     }
 
     private fun alignJournal(record: GateRecord): Boolean {

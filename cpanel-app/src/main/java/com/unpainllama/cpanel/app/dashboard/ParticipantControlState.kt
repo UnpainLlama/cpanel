@@ -11,6 +11,7 @@ data class ParticipantControlState(
     val detail: String? = null,
     val isBusy: Boolean = false,
     val hasValidResponse: Boolean = false,
+    val hasProtocolResponse: Boolean = false,
     val installationId: String? = null,
     val stateRevision: Long? = null,
     val acknowledgedAt: Long? = null
@@ -28,13 +29,15 @@ object ParticipantControlStateMapper {
         val responseKind = response.optString("response_kind")
         if (responseKind == "COMMAND_REJECTION" || responseKind == "QUERY_REJECTION") {
             return ParticipantControlState(
-                primaryStatus = previous?.primaryStatus ?: "NEVER_REPORTED",
+                primaryStatus = previous?.takeIf { it.hasValidResponse }?.primaryStatus
+                    ?: "NO_STATE_REPORT",
                 persistedState = previous?.persistedState,
                 authority = previous?.authority ?: "NOT_ESTABLISHED",
                 reachability = "REACHABLE",
                 detail = "Request rejected: " + response.optString("rejection_reason"),
                 isBusy = false,
                 hasValidResponse = previous?.hasValidResponse ?: false,
+                hasProtocolResponse = true,
                 installationId = previous?.installationId,
                 stateRevision = previous?.stateRevision,
                 acknowledgedAt = previous?.acknowledgedAt
@@ -93,6 +96,7 @@ object ParticipantControlStateMapper {
             }.takeIf { it.isNotEmpty() }?.joinToString(" "),
             isBusy = false,
             hasValidResponse = true,
+            hasProtocolResponse = true,
             installationId = response.optString("installation_id").takeIf {
                 !response.isNull("installation_id") && it != "null"
             } ?: previous?.installationId,
@@ -105,12 +109,13 @@ object ParticipantControlStateMapper {
 
     fun noResponse(previous: ParticipantControlState?): ParticipantControlState =
         (previous ?: ParticipantControlState()).copy(
-            primaryStatus = if (previous?.hasValidResponse == true && previous.persistedState != null) {
-                "LAST_REPORTED_" + previous.persistedState
-            } else {
-                "NEVER_REPORTED"
+            primaryStatus = when {
+                previous != null && previous.hasValidResponse && previous.persistedState != null ->
+                    "LAST_REPORTED_" + previous.persistedState
+                previous != null && previous.hasProtocolResponse -> previous.primaryStatus
+                else -> "NEVER_REPORTED"
             },
-            reachability = if (previous?.hasValidResponse == true) "NO_RESPONSE" else "NEVER_REPORTED",
+            reachability = if (previous?.hasProtocolResponse == true) "NO_RESPONSE" else "NEVER_REPORTED",
             isBusy = false
         )
 }

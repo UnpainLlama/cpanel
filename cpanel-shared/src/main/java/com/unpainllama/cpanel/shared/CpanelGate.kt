@@ -95,7 +95,7 @@ object CpanelGate : BackgroundGate {
                 cleanupResult = "NOT_REQUIRED",
                 ackSequence = null,
                 ackDurable = false,
-                receiptResult = if (recoveryReceiptId != null) "IGNORED" else null
+                receiptResult = null
             )
             return TurnOffResult(
                 "FAILED", "FAILED", "NOT_REQUIRED", CleanupResult.NOT_REQUIRED,
@@ -231,7 +231,7 @@ object CpanelGate : BackgroundGate {
                 cleanupResult = "NOT_REQUIRED",
                 ackSequence = null,
                 ackDurable = false,
-                receiptResult = null
+                receiptResult = if (recoveryReceiptId != null) "IGNORED" else null
             )
             return StateReport(snapshot(), response.toString())
         }
