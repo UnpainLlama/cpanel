@@ -1,6 +1,6 @@
 # Section 7 — Verification Plan and Acceptance Criteria
 
-**Status:** Draft 0.1 — test plan defined; execution evidence not yet available  
+**Status:** Draft 0.2 — review clarifications and traceability incorporated; execution evidence not yet available  
 **Platform:** Android, minimum API 24  
 **Normative references:** Section 3 — Shared Library and App Integration Contract; Section 4 — Panel/App Protocol and State Contract
 
@@ -62,6 +62,16 @@ A test is PASS only when the observable result matches every stated acceptance c
 | INT-07 | Single-process inspection | No participating app component, SDK component or WorkManager configuration declares or starts a secondary process. Static and runtime checks detect a deliberate violation. |
 | INT-08 | App without a custom Application | The build/lint checks reject an app that does not extend the library base Application. |
 | INT-09 | App update manifest merge | A normal build and an update build retain the required library components and do not accidentally remove or weaken their permission protection. |
+| INT-10 | Lint rule: base Application inheritance | Negative fixture omitting the library base Application is flagged; compliant fixture passes. |
+| INT-11 | Lint rule: ungated background entry point | Negative fixture with a worker/component lacking a gate check is flagged; compliant fixture passes. |
+| INT-12 | Lint rule: direct scheduler bypass | Negative fixture calling a prohibited direct WorkManager/AlarmManager/service/receiver scheduling path is flagged; compliant adapter path passes. |
+| INT-13 | Lint rule: app code reachable while OFF | Negative fixture permits worker/receiver/service/provider app logic while OFF and is flagged; compliant gate-first wrapper passes. |
+| INT-14 | Lint rule: secondary process declaration | Negative fixture declaring a non-default process is flagged; compliant single-process fixture passes. |
+| INT-15 | Lint rule: multi-process SDK/WorkManager component | Negative fixture introduces unsupported multi-process SDK/WorkManager configuration and is flagged; compliant merged manifest passes. |
+| INT-16 | Lint rule: alternate restore entry point | Negative fixture adds a notification/deep-link/receiver restore path and is flagged; only validated launcher flow passes. |
+| INT-17 | Lint rule: direct record mutation | Negative fixture directly mutates GateRecord/AckJournal/PanelBindingRecord/AlarmRegistry/sentinel and is flagged; library-owned access passes. |
+| INT-18 | Lint rule: merged-manifest permission/component integrity | Negative fixture removes or weakens a required merged-manifest permission/component and is flagged; compliant merged manifest passes. |
+| INT-19 | Lint rule: launcher component mismatch | Negative fixture's declared launcher differs from the validator's expected component and is flagged; matching fixture passes. |
 
 **Acceptance:** every participating app passes the positive integration tests and the negative permission/process checks. A source manifest inspection alone is insufficient; INT-03 and INT-09 use the final merged manifest from the packaged APK.
 
@@ -86,8 +96,36 @@ A test is PASS only when the observable result matches every stated acceptance c
 | INIT-13 | Atomic replacement interruption | Inject process death and write failures before, during and after record replacement. A partially written record is never accepted as valid; recovery follows the corresponding record rules. |
 | INIT-14 | Direct Boot | With credential-protected storage unavailable, the library can read the device-protected gate and enforces OFF before protected components execute. |
 | INIT-15 | Backup exclusion | GateRecord, AckJournal, PanelBindingRecord, AlarmRegistry and initialization sentinel are absent after cloud restore and device-to-device transfer. |
+| INIT-16 | Unsupported-journal abort during recovery | With a missing or corrupt GateRecord and an unsupported AckJournal, recovery leaves journal bytes untouched, does not mint or adopt a new identity, closes the gate and reports storage_result = UNAVAILABLE. |
+| INIT-17 | AlarmRegistry inventory rebuild in NORMAL and OFF | Missing/corrupt registry is rebuilt from declaredAlarmInventory() in both persisted states. NORMAL persists identities without cancelling them; OFF immediately attempts cancellation for all supplied identities. |
+| INIT-18 | AlarmRegistry across journal-loss identity reset | A valid registry is unchanged when journal loss resets GateRecord installation_id; there is no registry rebind or registry identity field. |
 
-**Acceptance:** every GateRecord/sentinel combination in Section 4.11 is covered. Record-level compatibility tests verify bytes before and after the operation to prove unsupported records were left untouched. INIT-15 must be run on actual supported Android backup/restore paths, not only by inspecting XML rules.
+**Acceptance:** every GateRecord/sentinel combination in Section 4.11 is covered individually by REC-01 through REC-16. Record-level compatibility tests verify bytes before and after the operation to prove unsupported records were left untouched. INIT-15 must be run on actual supported Android backup/restore paths, not only by inspecting XML rules.
+
+### 7.3.1 Section 4.11 recovery-matrix traceability
+
+Every row in the normative Section 4.11 matrix has a distinct test ID. The expected results below are the row-level acceptance criteria; INIT-02/03/05 provide supporting process-interruption and codec coverage but do not replace these individual cases.
+
+| Test ID | GateRecord condition | Sentinel condition | Required result |
+|---|---|---|---|
+| REC-01 | Valid, supported | INITIALIZING | Preserve GateRecord and matching journal; complete sentinel flip to INITIALIZED. |
+| REC-02 | Valid, supported | INITIALIZED | Use GateRecord and journal unchanged. |
+| REC-03 | Valid, supported | Missing or corrupt | Rebuild sentinel from the valid GateRecord with two-phase write; emit SENTINEL_REBUILT_FROM_VALID_GATE. |
+| REC-04 | Valid, supported | Unreadable | Use valid GateRecord; defer sentinel repair and do not change gate identity/state. |
+| REC-05 | Valid, supported | Unsupported schema | Use GateRecord; leave sentinel bytes unchanged. |
+| REC-06 | Missing | INITIALIZING | Confirm journal supported, delete stale journal first, mint new identity, create fresh journal and OFF GateRecord, finish sentinel flip; unsupported journal aborts recovery. |
+| REC-07 | Missing | INITIALIZED | Confirm journal supported, delete stale journal first, mint new identity, create fresh journal and OFF GateRecord, preserve sentinel. |
+| REC-08 | Missing | Missing | Confirm any stale journal supported, delete it first, perform five-step fresh initialization to NORMAL revision zero. |
+| REC-09 | Missing | Corrupt | Confirm journal supported, delete stale journal first, mint new identity, create fresh journal and OFF GateRecord, repair sentinel. |
+| REC-10 | Missing | Unreadable | No initialization or identity adoption; no record mutation; report UNAVAILABLE and defer. |
+| REC-11 | Missing | Unsupported schema | Leave sentinel untouched; do not initialize; gate remains closed and dedicated initialization-format OFF screen appears. |
+| REC-12 | Corrupt | INITIALIZING, INITIALIZED, Missing or Corrupt | With supported journal, delete stale journal first, mint new identity and OFF GateRecord; repair missing/corrupt sentinel, preserve supported INITIALIZED sentinel. |
+| REC-13 | Corrupt | Unreadable | Recover GateRecord to OFF with new identity after supported-journal check; defer sentinel repair. |
+| REC-14 | Corrupt | Unsupported schema | Recover GateRecord to OFF with new identity after supported-journal check; leave unsupported sentinel untouched. |
+| REC-15 | Unreadable | Any sentinel condition | Do not infer or mutate records; keep gate closed and defer. |
+| REC-16 | Unsupported schema | Any sentinel condition | Do not interpret, overwrite, migrate or recover GateRecord; leave it byte-for-byte unchanged. |
+
+Additional recovery guard: INIT-16 verifies the Section 4.10 unsupported-AckJournal abort rule for missing/corrupt GateRecord recovery; it is not a separate row in the Section 4.11 GateRecord/sentinel matrix.
 
 ## 7.4 OFF enforcement and managed background work
 
