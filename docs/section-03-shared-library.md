@@ -355,7 +355,7 @@ API semantics:
 Exception and cancellation contract:
 
 - Synchronous read methods `isOff()`, `snapshot()` and `isInitialized()` must not perform I/O and must not throw for storage or initialization failures; they return the fail-closed snapshot.
-- A blank command/query/receipt identifier is a caller precondition violation and raises `IllegalArgumentException` before record mutation.
+- A blank command/query/panel-instance/receipt identifier is a caller precondition violation and raises `IllegalArgumentException` before record mutation.
 - Expected storage, callback and cleanup failures are contained in the defined result/report fields. The suspend API methods return non-null results and do not use null to mean failure.
 - A caller-requested coroutine cancellation propagates as `CancellationException`. The library must first preserve gate closure and durable pending-work semantics. Internal deadline cancellation is distinguished from caller cancellation and is reported as `TIMED_OUT` where Section 4 defines that result.
 - Non-fatal implementation exceptions are converted to the operation's existing FAILED/INCOMPLETE result and recorded in diagnostics. Fatal VM errors are not swallowed.
