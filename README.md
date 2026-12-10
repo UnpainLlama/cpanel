@@ -28,6 +28,10 @@ gradlew.bat :gate-library:testDebugUnitTest :receiver-probe:assembleDebug :sende
 
 The checked-in wrapper JAR is stored as base64 text because this repository is initially documentation-only. The wrapper scripts reconstruct it locally and verify its published SHA-256 before execution. The generated binary JAR is ignored by Git.
 
+## Continuous integration
+
+GitHub Actions workflow `.github/workflows/android-ci.yml` runs on pushes to `main` and `prototype/**` branches, pull requests targeting `main`, and manual dispatch. It runs the library's debug unit tests, assembles both debug APKs, and uploads the APKs as a seven-day build artifact. A successful CI build does not replace signature-permission installation checks or physical-device force-stop delivery trials.
+
 Install the receiver APK **before** the sender APK. Both debug APKs must be built on the same machine so they use the same default Android debug-signing certificate; the receiver declares a signature-level permission and the sender requests it.
 
 See [the protected-receiver force-stop experiment](docs/prototype/protected-receiver-force-stop.md) for the manual device procedure and evidence template.
