@@ -68,9 +68,32 @@ data class GateSnapshot(
     val initialized: Boolean
 )
 
+/**
+ * App-owned callbacks registered by [CpanelGateApplication] after synchronous
+ * gate initialization and before app components can schedule managed work.
+ *
+ * The library calls [declaredAlarmInventory] only after registration, never
+ * from attachBaseContext(). It must be a side-effect-free, deterministic
+ * declaration of every alarm identity the current app version may schedule
+ * through the library adapter. It must not perform I/O or schedule work. The
+ * library takes and validates an immutable defensive snapshot on its bounded
+ * inventory worker; blank or duplicate keys and callback failure/timeout make
+ * the inventory unavailable rather than an empty inventory.
+ *
+ * [onTurnedOff] and [onRestored] are cancellation-cooperative suspend
+ * callbacks. Each has a one-second hard deadline. OFF is called after durable
+ * OFF persistence, or concurrently with the bounded persistence retry after
+ * the first OFF write fails. Restore is called only after durable NORMAL
+ * persistence and after the runtime gate has opened. Neither callback owns or
+ * mutates GateRecord, AckJournal, PanelBindingRecord or AlarmRegistry.
+ */
 interface GateCallbacks {
     fun declaredAlarmInventory(): Set<AlarmIdentity>
+
+    /** Save app-owned state and stop app-specific behavior before library cleanup. */
     suspend fun onTurnedOff()
+
+    /** Re-register app-owned behavior after NORMAL has been durably restored. */
     suspend fun onRestored()
 }
 
