@@ -7,10 +7,10 @@ import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withTimeout
 import java.util.Collections
 import java.util.LinkedHashSet
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.FutureTask
 import java.util.concurrent.RejectedExecutionException
-import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
@@ -64,12 +64,14 @@ internal class GateCallbackRunner(
             return null
         }
 
+        val task = FutureTask<Set<AlarmIdentity>> {
+            registered.declaredAlarmInventory()
+        }
         return try {
-            val task = FutureTask { registered.declaredAlarmInventory() }
             try {
                 inventoryExecutor.execute(task)
             } catch (rejected: RejectedExecutionException) {
-                lastFailure = "Alarm inventory worker is busy"
+                lastFailure = "Alarm inventory worker and bounded queue are busy"
                 return null
             }
 
@@ -84,8 +86,10 @@ internal class GateCallbackRunner(
             }
             snapshot
         } catch (timeout: TimeoutException) {
-            // Do not cancel the FutureTask: the non-suspending app function
-            // cannot be safely stopped. The single worker remains occupied.
+            // Remove it only if it has not started. A running non-suspending
+            // app function is not interrupted; it keeps the worker slot, and
+            // its late result is permanently disregarded.
+            inventoryExecutor.remove(task)
             lastFailure = "Alarm inventory exceeded its ${deadlineMillis}ms deadline"
             null
         } catch (failure: ExecutionException) {
@@ -94,8 +98,10 @@ internal class GateCallbackRunner(
             lastFailure = "Alarm inventory failed: ${describe(cause)}"
             null
         } catch (cancelled: CancellationException) {
-            // Caller cancellation is not an inventory failure. The worker,
-            // if already running, is allowed to finish with its result ignored.
+            // Caller cancellation is not an inventory failure. Remove a task
+            // that has not started; do not interrupt an app function already
+            // running on the inventory worker.
+            inventoryExecutor.remove(task)
             throw cancelled
         } catch (failure: Exception) {
             lastFailure = "Alarm inventory unavailable: ${describe(failure)}"
@@ -159,7 +165,7 @@ internal class GateCallbackRunner(
                 1,
                 0L,
                 TimeUnit.MILLISECONDS,
-                SynchronousQueue(),
+                ArrayBlockingQueue(1),
                 { runnable ->
                     Thread(runnable, "CpanelAlarmInventory").apply { isDaemon = true }
                 },
