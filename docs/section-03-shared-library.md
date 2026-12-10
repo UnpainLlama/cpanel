@@ -38,7 +38,7 @@ Every participating app must:
 - Depend on the compatible shared-library version and declare the required library components and same-signature permission through its merged manifest.
 - Extend the shared-library base `Application` class. A custom app `Application` must extend that base class rather than bypassing it.
 - Use the device-protected gate initialization path before any app component can schedule or execute background work.
-- Register the app's `GateCallbacks` implementation.
+- Register the app's `GateCallbacks` implementation before any managed alarm registration is attempted. Gate initialization in `attachBaseContext()` must not invoke app callbacks or read the alarm inventory; inventory access occurs only after callback registration, as specified in Section 4.10.
 - Use the library adapters for WorkManager, AlarmManager, services and receivers, and any other background entry points that the app uses.
 - Mark the actual launcher activity so the library can validate the expected launcher component.
 - Supply app-specific OFF consequence warning metadata/string resources where turning the app OFF has user-visible consequences.
@@ -105,7 +105,7 @@ The library must implement the five-step fresh initialization and the recovery m
 - An unsupported GateRecord is not interpreted, overwritten or migrated. The runtime gate remains closed and the app shows the update-required OFF screen.
 - An unsupported AckJournal is left untouched. It must not by itself force the gate OFF when the GateRecord is valid.
 - An unsupported AlarmRegistry is left untouched. The AlarmManager adapter must not overwrite it or claim that registered alarms were cancelled; while OFF, alarm receivers still enforce the closed gate. The resulting incomplete cancellation is represented through the existing cleanup pending/result contract, not a new storage or protocol enum.
-- A missing or corrupt AlarmRegistry is rebuilt from the app-supplied alarm inventory whenever GateRecord is valid and supported, whether the persisted state is NORMAL or OFF. The inventory is a side-effect-free declaration, not a scheduling callback. If the app is OFF, the library immediately attempts to cancel every supplied identity within the cleanup budget. A successful cancellation is durably removed from the registry; a failed cancellation remains registered. `cleanup_pending` remains true after the single bounded attempt until a validated restore completes full reconciliation. Any still-scheduled identity omitted from the supplied inventory is unprovable and cannot be claimed cancelled. Every alarm delivery remains gated while OFF.
+- Missing/corrupt AlarmRegistry handling, inventory trust, and OFF cancellation are defined normatively in Section 4.10. The shared library must not infer an empty inventory when the callback is unregistered or the inventory declaration fails.
 - An unsupported sentinel is left untouched; a valid GateRecord may still be used as specified in Section 4.10.
 - Unsupported non-gate records must not be treated as ordinary corruption.
 
@@ -143,17 +143,13 @@ Direct WorkManager enqueue paths that bypass the integration are prohibited and 
 
 ### 3.7.2 AlarmManager
 
-The library provides an AlarmManager adapter backed by the versioned `AlarmRegistry` record in `control-state/`. The record contains its own schema version and integrity checksum, plus stable app-defined alarm keys mapped to the exact PendingIntent identity needed to recreate each cancellation token. It has no `installation_id` field and is not bound to GateRecord identity. Identity includes the request code and the Intent identity fields used for PendingIntent matching (action, data, MIME type, package, component and categories). Extras are not part of identity and must not be relied on for cancellation. Trigger times are not stored: app code declares identities through `declaredAlarmInventory()`, while `onRestored()` remains responsible for scheduling current alarms after a validated restore.
+The library provides an AlarmManager adapter backed by the versioned `AlarmRegistry` record in `control-state/`. The record contains its own schema version and integrity checksum, plus stable app-defined alarm keys mapped to the complete PendingIntent identity needed to recreate each cancellation token. The identity includes PendingIntent kind, request code, and the Intent identity fields: action, data URI, MIME type, identifier, package, component and categories. Extras are not identity and must not be relied on for cancellation. See Section 4.8 for the complete identity contract and Section 4.10 for the normative inventory/rebuild and cancellation rules.
 
-Every app must provide a complete, stable inventory of all alarm identities that may still be scheduled, including legacy identities that may survive an app update. `declaredAlarmInventory()` is a static set or deterministic pure function. It must have no side effects, must not schedule work, start services, enqueue jobs, perform network or storage work, or initiate any background activity. It may be called while the app is OFF; its execution is app code and counts against the two-second library-cleanup budget. The returned set must have unique, non-blank stable keys and enough PendingIntent identity data to reproduce each cancellation token. An exception, invalid entry or over-budget inventory call makes reconciliation incomplete.
+Each app supplies `declaredAlarmInventory()` as a static set or deterministic pure function with no side effects, scheduling, background work, network or storage I/O. The declaration must have unique, non-blank keys and stable identities. It may be evaluated while OFF, after `GateCallbacks` registration, and its execution counts against the two-second cleanup budget. It must never be called during `attachBaseContext()`. An unregistered callback, thrown exception, invalid entry or deadline overrun means the inventory is unavailable, never an empty set.
 
-The adapter durably records an identity before scheduling its alarm. If the registry write fails, scheduling is refused and the caller receives `AlarmRegistrationResult.REGISTRY_WRITE_FAILED`; the adapter must not silently succeed or create an untracked alarm. A missing or corrupt registry is rebuilt from `declaredAlarmInventory()` whenever the GateRecord is valid and supported, in both NORMAL and OFF. In NORMAL, the rebuilt inventory is persisted as the cancellation baseline for a later OFF. In OFF, the library immediately attempts to cancel every identity in the supplied inventory within the cleanup budget. A registry entry is removed only after platform cancellation succeeds; failed cancellations remain registered. Cancellation is idempotent, so interrupted cleanup may safely repeat it.
+The AlarmManager adapter accepts scheduling only for an identity that exactly matches an entry in the current declared inventory. It returns `AlarmRegistrationResult.IDENTITY_NOT_DECLARED` for an undeclared identity, `INVENTORY_UNAVAILABLE` when the inventory cannot be obtained/validated, and `REGISTRY_WRITE_FAILED` when durable registration fails. Each failure prevents the platform scheduling call. On success, the adapter durably writes the registry entry before scheduling. The rebuild behavior, trusted-inventory assumption, and OFF cancellation/cleanup flag transitions are defined only in Section 4.10.
 
-The inventory is the only basis for proving cancellation after registry loss. A previously scheduled identity omitted from the supplied inventory cannot be reconstructed or proven cancelled. The library records the unresolved proof gap through GateRecord `cleanup_pending = true`; it does not add a per-identity cancelled-history record or invent a new protocol enum. After the single bounded OFF/startup reconciliation attempt, `cleanup_pending` remains true until a validated restore completes full reconciliation. Startup must not enter a repeated retry loop for this unprovable-inventory condition. The panel therefore continues to show `CLEANUP_INCOMPLETE` for the OFF app until the user deliberately relaunches it and the validated restore completes. Any alarm delivered before then must pass the gate check and exit without invoking app code or rescheduling.
-
-An unsupported AlarmRegistry schema is left untouched. The adapter refuses registry-backed scheduling and cancellation; it does not interpret or replace the record. If the app is OFF, the library attempts to durably set `cleanup_pending` and reports cleanup as INCOMPLETE. If that pending-flag write also fails, the latest operation still reports `cleanup_result = INCOMPLETE`; the panel shows that as a secondary diagnostic and does not invent a durable pending flag. The protocol's `storage_result` and journal authority rules continue to describe GateRecord/AckJournal state and are not changed by an AlarmRegistry-only problem.
-
-The full `control-state/` directory, including AlarmRegistry, is excluded from backup and device transfer under Section 4.8. Alarm entries are not restored from backup. Alarms not registered through the library are outside the guarantee and must be flagged by static analysis where detectable.
+The full `control-state/` directory, including AlarmRegistry, is excluded from backup and device transfer under Section 4.8. Alarm entries are not restored from backup. Alarms scheduled outside the library adapter are outside the guarantee and must be flagged by static analysis where detectable.
 
 ### 3.7.3 Services and receivers
 
@@ -197,7 +193,7 @@ Each app supplies a `GateCallbacks` implementation with two suspend functions:
 The callback contract is bounded:
 
 - `onTurnedOff()` has a one-second hard deadline and is cancelled when that deadline expires.
-- `onRestored()` has the bounded restore callback deadline defined by the shared callback contract; the same one-second limit applies.
+- `onRestored()` has the one-second hard deadline defined in Section 4.15.
 - Callback code must be cancellation-cooperative and should save incrementally rather than defer all persistence until the end.
 - Callback completion, failure or timeout is reported using the result vocabulary in Section 4.3. The library must not invent app-specific result enums for panel display.
 
@@ -304,17 +300,28 @@ data class GateSnapshot(
 
 data class AlarmIdentity(
     val key: String,
+    val pendingIntentKind: PendingIntentKind,
     val requestCode: Int,
     val action: String?,
     val dataUri: String?,
     val mimeType: String?,
+    val intentIdentifier: String?,
     val packageName: String?,
     val componentName: String?,
     val categories: Set<String>
 )
 
+enum class PendingIntentKind {
+    BROADCAST,
+    SERVICE,
+    ACTIVITY,
+    FOREGROUND_SERVICE
+}
+
 enum class AlarmRegistrationResult {
     SCHEDULED,
+    IDENTITY_NOT_DECLARED,
+    INVENTORY_UNAVAILABLE,
     REGISTRY_WRITE_FAILED
 }
 
@@ -349,8 +356,8 @@ API semantics:
 - `restore(validatedLaunch: ValidatedUserLaunch)` requires a non-null, unused, unexpired in-memory token issued only by GateLaunchValidator. The token is consumed exactly once. An invalid/consumed token performs no state write and returns a failed restore result with `persistence_result = NOT_ATTEMPTED`.
 - `retryPendingCleanup()` is suspendable and returns the non-null `CleanupResult` vocabulary from Section 4.3. Startup invokes it without blocking ordinary application entry; durable pending flags remain set until the work and flag-clear write both succeed.
 - `reportState(queryId: String, panelInstanceId: String, recoveryReceiptId: String?)` requires non-null, non-blank query and panel-instance IDs; the receipt ID is nullable and, when present, must be non-blank. It is suspendable and returns a non-null `StateReport`. `panelInstanceId` is required for Section 4.5 binding and receipt eligibility. Receipt outcomes are represented by `receipt_result`, not thrown exceptions. `turnOff(commandId: String)` does not take a panel-instance ID; TURN_OFF is accepted independently of panel binding.
-- `declaredAlarmInventory()` returns a non-null, immutable snapshot of the app's complete declared alarm identity set. It is a side-effect-free static declaration or deterministic pure function, may be called while OFF, and must not start or schedule background work or perform I/O. Its execution is included in the library's two-second cleanup budget. An exception, invalid/duplicate key or deadline overrun maps to incomplete cleanup and leaves `cleanup_pending` set where durable storage permits.
-- The callback methods are suspend functions returning Kotlin `Unit` (non-null). Both `onTurnedOff()` and `onRestored()` have the one-second hard deadline; the library cancels the callback at its deadline and maps callback completion/failure/timeout to Section 4's `callback_result` values. The inventory declaration is not a suspend callback and is governed by the separate two-second cleanup budget.
+- `declaredAlarmInventory()` returns a non-null, immutable snapshot of the app's complete declared alarm identity set. It is a side-effect-free static declaration or deterministic pure function, may be called while OFF only after `GateCallbacks` registration, and must not start or schedule background work or perform I/O. It is never called from `attachBaseContext()`. Its execution is included in the library's two-second cleanup budget. An unregistered callback, exception, invalid/duplicate key or deadline overrun means inventory unavailable, never an empty inventory; alarm scheduling returns `INVENTORY_UNAVAILABLE` and cleanup remains incomplete where durable storage permits.
+- The callback methods are suspend functions returning Kotlin `Unit` (non-null). Both `onTurnedOff()` and `onRestored()` have the one-second hard deadline defined in Section 4.15; the library cancels the callback at its deadline and maps callback completion/failure/timeout to Section 4's `callback_result` values. The inventory declaration is not a suspend callback and is governed by the separate two-second cleanup budget.
 
 Exception and cancellation contract:
 
@@ -403,7 +410,7 @@ The integration contract does not promise to:
 - Prevent every Android system callback or platform-managed delivery attempt.
 - Guarantee OFF persistence when device storage is unreadable or unwritable.
 - Guarantee that a callback completes after its fixed deadline.
-- Prove cancellation for an AlarmManager identity that the app does not supply through `declaredAlarmInventory()`; a still-scheduled identity omitted from that inventory is outside the cancellation proof.
+- Prove cancellation for a legacy or externally scheduled AlarmManager identity that the app does not supply through `declaredAlarmInventory()`; such an identity is outside the cancellation guarantee. Current-version scheduling through the library adapter cannot create an undeclared identity.
 - Restore the app remotely or automatically after reboot/update.
 - Preserve gate state across uninstall/reinstall, backup restore or device transfer.
 
