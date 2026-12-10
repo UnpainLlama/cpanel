@@ -12,8 +12,10 @@ The Android platform treats force-stop as a package stopped state. The platform 
 - The manifest receiver is exported and requires that permission.
 - The sender requests the same permission and sends explicit broadcasts to the receiver's fully qualified component.
 - The receiver validates protocol version 1 and the required command/query identifiers and panel instance ID.
-- Each receiver invocation synchronously records an event in device-protected SharedPreferences so the record survives process death and force-stop.
-- The sender reports that a broadcast was submitted, not that it was delivered. Delivery evidence is the receiver's durable event counter after the receiver is subsequently opened.
+- Each receiver invocation synchronously calls `SharedPreferences.commit()` and logs `RECORD_COMMIT_RESULT=true/false` together with the action and correlation ID. A false result means no durable receipt was established.
+- The receiver UI reports whether a baseline reset's `commit()` returned true; a failed reset is explicitly marked BASELINE UNVERIFIED.
+- After each send, force-stop the receiver process again before reopening it. The fresh process then reads the SharedPreferences file from device-protected storage instead of reusing the prior process's in-memory preference cache.
+- The sender reports that a broadcast was submitted, not that it was delivered. A matching event visible after the post-send force-stop, together with a successful receiver `commit()` log, is evidence of delivery.
 
 This is only a transport probe. It does not implement GateRecord persistence, the runtime gate, callbacks, AlarmManager cleanup, acknowledgements or state reporting.
 
@@ -45,8 +47,8 @@ Compare the SHA-256 certificate digest in the two outputs. Install the receiver 
 
 ## Test procedure
 
-1. Open **CPANEL Receiver Probe**. Use **Reset delivery record** to establish a zero baseline.
-2. Open **CPANEL Sender Probe** and send a `REPORT_STATE` test query. Return to the receiver app and refresh. The durable count should increase by one for an active-delivery control.
+1. Open **CPANEL Receiver Probe**. Use **Reset delivery record**. Continue only if the UI says `BASELINE RESET COMMITTED`; if it says `BASELINE UNVERIFIED`, stop and repeat/reset until `commit()` succeeds. Force-stop the receiver package and reopen it once to confirm that the zero baseline survived process restart.
+2. Open **CPANEL Sender Probe** and send a `REPORT_STATE` test query as the active-delivery control. Before reopening the receiver, force-stop the receiver package again; then reopen it and verify that the count increased and the last correlation ID matches the sender's query. A count read without this second force-stop is not accepted as persistence evidence.
 3. Open the sender app again. Force-stop only the receiver package:
 
    ```sh
@@ -54,10 +56,11 @@ Compare the SHA-256 certificate digest in the two outputs. Install the receiver 
    ```
 
 4. Return to the sender and send a `TURN_OFF` test command. Record the sender's reported `FLAG_STOPPED` value before send. The screen explicitly says “Broadcast submitted; delivery not confirmed.”
-5. Only after sending, manually open the receiver app and inspect the durable delivery count. An increment proves that the receiver ran during that attempt; no increment means the command was not durably recorded. The manual open itself unstops the package, so do not treat the post-open stopped flag as evidence of the pre-send state.
-6. Repeat from a fresh force-stop for `REPORT_STATE`.
-7. Repeat each command at least ten times per device/build where practical. Also run the active-delivery control before the force-stop samples.
-8. Capture the exact device and OS identity for every batch:
+5. After the send, run the same `adb shell am force-stop com.unpainllama.cpanel.probe.receiver` command a second time. This terminates any receiver process that handled the broadcast and discards its in-memory SharedPreferences cache. Only then manually open the receiver app and inspect the count read by the newly started process.
+6. Match the receiver's last correlation ID and action to the sender's test message. Review the receiver commit result using `adb logcat -d -s CpanelReceiverProbe:I` (this includes error-level lines too). `RECORD_COMMIT_RESULT=true` confirms that this receiver invocation's commit returned success; `false` means that invocation did not establish a durable receipt.
+7. Repeat from a fresh force-stop for `REPORT_STATE`, including the post-send second force-stop before reopening the receiver.
+8. Repeat each command at least ten times per device/build where practical. Also run the active-delivery control before the force-stop samples.
+9. Capture the exact device and OS identity for every batch:
 
    ```sh
    adb shell getprop ro.build.version.sdk
@@ -77,12 +80,12 @@ Record one result per attempt. Do not aggregate different Android API levels or 
 | Pending device run | — | TURN_OFF | — | — | — | NOT RUN |
 | Pending device run | — | REPORT_STATE | — | — | — | NOT RUN |
 
-For every sample, retain the command correlation ID shown by the sender and the last recorded correlation ID shown by the receiver. The durable count is primary evidence; `FLAG_STOPPED` is a diagnostic signal, not proof of delivery.
+For every sample, retain the command correlation ID shown by the sender, the receiver's matching correlation ID, and the receiver's `RECORD_COMMIT_RESULT` log line. A count read after the post-send force-stop is the disk-backed check; the immediate same-process SharedPreferences view is not sufficient. `FLAG_STOPPED` is a diagnostic signal, not proof of delivery.
 
 ## Interpretation
 
 - **Delivered:** the receiver's durable count increments and its last correlation ID matches the sender's test message.
-- **Not delivered:** the active control succeeds, but the count does not increment after a force-stop sample.
-- **Inconclusive:** the active control fails, sender lacks the signature permission, receiver storage write fails, the receiver was unstopped before send, or the correlation ID cannot be matched.
+- **No durable receipt / delivery not proven:** the active control succeeds, but the count does not increment after the post-send force-stop, or the receiver logs `RECORD_COMMIT_RESULT=false`. This does not rule out receiver invocation followed by a failed storage write.
+- **Inconclusive:** the active control fails, sender lacks the signature permission, reset did not commit, receiver was unstopped before send, the post-send process restart was omitted, or the correlation ID cannot be matched.
 
 Force-stop delivery is best-effort in the project contract. A no-delivery result is therefore a documented platform limitation, not evidence that the Android permission boundary is broken. Run the separate permission-negative-control test with a differently signed sender before treating the signature protection itself as verified.
