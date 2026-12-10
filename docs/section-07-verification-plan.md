@@ -1,6 +1,6 @@
 # Section 7 — Verification Plan and Acceptance Criteria
 
-**Status:** Draft 0.3 — inventory trust, API contract and Section 3 traceability incorporated; execution evidence not yet available  
+**Status:** Draft 0.4 — inventory, API and traceability tests expanded; execution evidence not yet available  
 **Platform:** Android, minimum API 24  
 **Normative references:** Section 3 — Shared Library and App Integration Contract; Section 4 — Panel/App Protocol and State Contract
 
