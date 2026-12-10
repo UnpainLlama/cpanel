@@ -423,7 +423,7 @@ Before this section can be frozen, implementation review must confirm:
 - The base Application and ContentProvider ordering are valid on API 24 and later.
 - The app's merged manifest enforces same-signature access and the single-process requirement.
 - Every background entry point used by the app has a library adapter or a documented, testable exclusion.
-- AlarmRegistry write-before-schedule, explicit caller error on registry-write failure, inventory-based rebuild in NORMAL and OFF, side-effect-free inventory declaration, bounded OFF cancellation, unsupported-schema handling and full validated-restore reconciliation are verified.
+- AlarmRegistry write-before-schedule, explicit caller errors for undeclared/unavailable inventory and registry-write failure, PendingIntent identity round-trip, inventory-based rebuild in NORMAL and OFF, side-effect-free inventory declaration, bounded OFF cancellation, durable cleanup_pending clearing after complete cancellation, and unsupported-schema handling are verified.
 - OFF callback, cleanup, activity closure and final persistence follow the concurrency and time budgets in Section 4.15.
 - The library owns all gate records, AlarmRegistry persistence and initialization/recovery behavior.
 - The OFF screen appears for every blocked foreground entry, including failed validated NORMAL persistence and unavailable/unsupported storage, and exposes no alternate restoration path.
