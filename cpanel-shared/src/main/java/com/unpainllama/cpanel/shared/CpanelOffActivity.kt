@@ -16,13 +16,26 @@ class CpanelOffActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val state = CpanelGate.snapshot()
+        val blockReason = intent.getStringExtra(EXTRA_BLOCK_REASON) ?: "UNKNOWN"
+
+        val heading = when {
+            state.storageResult == StorageResult.UNSUPPORTED_SCHEMA -> "GATE DATA INCOMPATIBLE"
+            state.storageResult == StorageResult.UNAVAILABLE -> "GATE STORAGE UNAVAILABLE"
+            state.persistedState == PersistedState.OFF -> "APP IS OFF"
+            else -> "APP BLOCKED"
+        }
         val message = when {
             state.storageResult == StorageResult.UNSUPPORTED_SCHEMA ->
-                "This app's stored gate format is newer than this app version. Update this app to continue; do not reinstall."
+                "This app's saved gate record uses a schema this library version cannot read. Update the app; do not clear its data."
             state.storageResult == StorageResult.UNAVAILABLE ->
-                "The app is not currently available and its stored state could not be confirmed. Restart the device, or update this app, then try again."
+                "The shared gate could not read or initialize its saved state. The app remains blocked rather than assuming NORMAL."
+            state.persistedState == PersistedState.OFF &&
+                blockReason == "LAUNCH_VALIDATION_REJECTED" ->
+                "The app is OFF. This launch did not satisfy the launcher validation rules. Close this screen, then launch the app directly from its home-screen or app-drawer icon."
+            state.persistedState == PersistedState.OFF ->
+                "The app is OFF. Launch it directly from its own home-screen or app-drawer icon to request restoration."
             else ->
-                "This app is OFF. Launch it from its home-screen icon to restore it. This screen does not provide a restore control."
+                "The runtime gate is closed, but a readable NORMAL state was not established. The app remains blocked for safety."
         }
 
         val layout = LinearLayout(this).apply {
@@ -36,7 +49,7 @@ class CpanelOffActivity : Activity() {
             )
         }
         layout.addView(TextView(this).apply {
-            text = "APP UNAVAILABLE"
+            text = heading
             textSize = 13f
             setTextColor(android.graphics.Color.rgb(255, 201, 107))
             gravity = Gravity.CENTER
@@ -46,12 +59,23 @@ class CpanelOffActivity : Activity() {
             textSize = 18f
             setTextColor(android.graphics.Color.rgb(243, 246, 250))
             gravity = Gravity.CENTER
-            setPadding(0, 24, 0, 28)
+            setPadding(0, 24, 0, 20)
+        })
+        layout.addView(TextView(this).apply {
+            text = "Launch check: $blockReason\n\n" + CpanelGate.diagnosticDetails()
+            textSize = 12f
+            setTextColor(android.graphics.Color.rgb(169, 180, 194))
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, 24)
         })
         layout.addView(Button(this).apply {
             text = "Close"
             setOnClickListener { finishAndRemoveTask() }
         })
         setContentView(layout)
+    }
+
+    companion object {
+        const val EXTRA_BLOCK_REASON = "com.unpainllama.cpanel.extra.GATE_BLOCK_REASON"
     }
 }
