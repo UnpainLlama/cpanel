@@ -143,7 +143,7 @@ Direct WorkManager enqueue paths that bypass the integration are prohibited and 
 
 ### 3.7.2 AlarmManager
 
-The library provides an AlarmManager adapter backed by the versioned `AlarmRegistry` record in `control-state/`. The record contains its own schema version and integrity checksum, plus stable app-defined alarm keys mapped to the complete PendingIntent identity needed to recreate each cancellation token. The identity includes PendingIntent kind, request code, and the Intent identity fields: action, data URI, MIME type, identifier, package, component and categories. Extras are not identity and must not be relied on for cancellation. See Section 4.8 for the complete identity contract and Section 4.10 for the normative inventory/rebuild and cancellation rules.
+The library provides an AlarmManager adapter backed by the versioned `AlarmRegistry` record in `control-state/`. The record contains its own schema version and integrity checksum, plus stable app-defined alarm keys mapped to the complete PendingIntent identity needed to recreate each cancellation token. The complete identity fields are defined in Section 4.8. See Section 4.10 for the normative inventory/rebuild and cancellation rules.
 
 Each app supplies `declaredAlarmInventory()` as a static set or deterministic pure function with no side effects, scheduling, background work, network or storage I/O. The declaration must have unique, non-blank keys and stable identities. It may be evaluated while OFF, after `GateCallbacks` registration, and its execution counts against the two-second cleanup budget. It must never be called during `attachBaseContext()`. An unregistered callback, thrown exception, invalid entry or deadline overrun means the inventory is unavailable, never an empty set.
 
