@@ -1,6 +1,6 @@
 # Section 3 — Shared Library and App Integration Contract
 
-**Status:** Draft 0.7 — adapter outcomes reconciled across API and protocol; implementation verification outstanding
+**Status:** Draft 0.5 — adapter outcomes reconciled across API and protocol; implementation verification outstanding
 **Platform:** Android, minimum API 24  
 **Related normative contract:** [Section 4 — Panel/App Protocol and State Contract](section-04-protocol.md)
 
