@@ -13,6 +13,10 @@ data class ProbeDeliveryEvent(
 /**
  * Synchronous, device-protected event recorder used only to prove whether the
  * manifest receiver ran. This is not GateRecord storage.
+ *
+ * The Boolean returned by record()/clear() is the commit() result. Callers
+ * must surface it; a SharedPreferences read in the same process may otherwise
+ * reflect an update that has not been durably written.
  */
 object ProbeEventStore {
     private const val PREFERENCES_NAME = "protected_receiver_delivery_probe"
@@ -50,15 +54,15 @@ object ProbeEventStore {
         )
         val count = preferences.getInt(KEY_COUNT, 0)
         if (count == 0) {
-            return "Durably recorded receiver deliveries: 0\nNo receiver delivery has been recorded."
+            return "SharedPreferences delivery count: 0\nNo matching delivery receipt is currently stored."
         }
 
         return buildString {
-            appendLine("Durably recorded receiver deliveries: $count")
-            appendLine("Last outcome: ${preferences.getString(KEY_LAST_OUTCOME, "unknown")}")
-            appendLine("Last action: ${preferences.getString(KEY_LAST_ACTION, "unknown")}")
-            appendLine("Last correlation ID: ${preferences.getString(KEY_LAST_CORRELATION_ID, "none")}")
-            appendLine("Last panel instance ID: ${preferences.getString(KEY_LAST_PANEL_INSTANCE_ID, "none")}")
+            appendLine("SharedPreferences delivery count: $count")
+            appendLine("Last stored outcome: ${preferences.getString(KEY_LAST_OUTCOME, "unknown")}")
+            appendLine("Last stored action: ${preferences.getString(KEY_LAST_ACTION, "unknown")}")
+            appendLine("Last stored correlation ID: ${preferences.getString(KEY_LAST_CORRELATION_ID, "none")}")
+            appendLine("Last stored panel instance ID: ${preferences.getString(KEY_LAST_PANEL_INSTANCE_ID, "none")}")
             append("Last receiver elapsed realtime (ms): ")
             append(preferences.getLong(KEY_LAST_ELAPSED_REALTIME, 0L))
         }
