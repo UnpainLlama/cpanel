@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- CPANEL app owns this permission; every participant requests it. -->
+    <!-- CPANEL owns the signature permission; participants request it. -->
     <uses-permission android:name="com.unpainllama.cpanel.permission.CONTROL" />
     <application>
         <receiver
@@ -15,5 +15,22 @@
                 android:name="com.unpainllama.cpanel.PARTICIPANT_CONTRACT_VERSION"
                 android:value="1" />
         </receiver>
+
+        <receiver
+            android:name="com.unpainllama.cpanel.shared.CpanelCommandReceiver"
+            android:enabled="true"
+            android:exported="true"
+            android:permission="com.unpainllama.cpanel.permission.CONTROL">
+            <intent-filter>
+                <action android:name="com.unpainllama.cpanel.action.TURN_OFF" />
+                <action android:name="com.unpainllama.cpanel.action.REPORT_STATE" />
+            </intent-filter>
+        </receiver>
+
+        <activity
+            android:name="com.unpainllama.cpanel.shared.CpanelOffActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
     </application>
 </manifest>

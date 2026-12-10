@@ -20,7 +20,6 @@ android {
 }
 dependencies {
     implementation(project(":cpanel-contract"))
-    implementation(project(":cpanel-shared"))
     implementation(project(":cpanel-ui"))
 
     implementation(platform("androidx.compose:compose-bom:2026.12.00"))

@@ -49,9 +49,11 @@ jobs:
         run: |
           sh ./gradlew --no-daemon --stacktrace --info \
             :cpanel-contract:testDebugUnitTest \
+            :cpanel-shared:testDebugUnitTest \
             :cpanel-app:assembleDebug \
             :cpanel-shared:assembleDebug \
             :cpanel-ui:assembleDebug \
+            :participant-demo:assembleDebug \
             :gate-library:testDebugUnitTest \
             :receiver-probe:assembleDebug \
             :sender-probe:assembleDebug
@@ -59,9 +61,10 @@ jobs:
       - name: Upload debug APKs
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: cpanel-debug-apks
+          name: cpanel-on-off-test-apks
           path: |
             cpanel-app/build/outputs/apk/debug/*.apk
+            participant-demo/build/outputs/apk/debug/*.apk
             receiver-probe/build/outputs/apk/debug/*.apk
             sender-probe/build/outputs/apk/debug/*.apk
           if-no-files-found: error
