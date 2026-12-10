@@ -136,10 +136,14 @@ Additional recovery guard: INIT-16 verifies the Section 4.10 unsupported-AckJour
 | OFF-01 | WorkManager work queued before OFF | Library-tagged work is cancelled as specified. A worker that is nevertheless invoked checks the gate before app code and exits without re-enqueueing. |
 | OFF-02 | WorkManager work running during OFF | Cooperative cancellation is requested. The worker stops app work at its safe cancellation point and cannot schedule a continuation while OFF. |
 | OFF-03 | WorkManager restart/reschedule while OFF | Restarted or rescheduled workers hit the gate before app logic and do not create additional work. |
-| OFF-04 | AlarmManager registration | AlarmRegistry entry is durably written before scheduling. A registry-write failure prevents scheduling. Stable identities reproduce the same cancellation token after process death. |
+| OFF-04 | AlarmManager registration | AlarmRegistry entry is durably written before scheduling. A registry-write failure returns REGISTRY_WRITE_FAILED to the caller and prevents platform scheduling. Stable identities reproduce the same cancellation token after process death. |
 | OFF-05 | AlarmManager OFF cancellation | Registered alarms are cancelled. Entries are removed only after successful cancellation. Repeated cancellation is harmless. |
 | OFF-06 | AlarmManager interruption | Kill the process after platform cancellation but before registry update. Retry repeats cancellation and eventually durably clears the registry and pending flag. |
 | OFF-07 | AlarmRegistry unavailable/unsupported | No untracked alarm is scheduled. While OFF, alarm delivery cannot run or reschedule app work; cleanup remains incomplete until supported reconciliation can occur. |
+| OFF-17 | Missing/corrupt AlarmRegistry rebuild | Rebuild from declaredAlarmInventory() in NORMAL and OFF. In NORMAL preserve identities without cancellation; in OFF immediately attempt cancellation and durably remove each successful cancellation. |
+| OFF-18 | OFF inventory declaration safety | Invoke declaredAlarmInventory() while OFF; prove it is deterministic/side-effect-free and starts no background work or I/O. Its elapsed time is included in the two-second cleanup budget. |
+| OFF-19 | Unprovable AlarmRegistry inventory gap | Omit a previously scheduled legacy identity from the supplied inventory. After one bounded cancellation attempt cleanup_pending remains true, the panel shows CLEANUP_INCOMPLETE, alarm delivery remains gated and startup does not loop; only validated-restore reconciliation may clear the flag. |
+| OFF-20 | Registry-write failure surfaced | Force the AlarmRegistry write to fail and assert the caller receives REGISTRY_WRITE_FAILED and AlarmManager scheduling is not invoked. |
 | OFF-08 | Started/bound services | Service entry and restart paths check the gate before app code. OFF prevents ordinary service work. |
 | OFF-09 | Manifest and dynamic receivers | Receivers check the gate before app logic or follow-up scheduling. Delivery while OFF exits without app work. |
 | OFF-10 | JobScheduler or other app scheduler | Any supported adapter gates execution. Direct unsupported use is detected by lint and rejected from the integration baseline. |
@@ -169,7 +173,7 @@ Additional recovery guard: INIT-16 verifies the Section 4.10 unsupported-AckJour
 | RES-09 | NORMAL persistence failure | Gate remains closed, persisted state is not reported as confirmed NORMAL, and the OFF screen appears even though launch validation passed. |
 | RES-10 | Storage unavailable/unsupported during launch | No restore occurs. Gate remains closed and the appropriate storage/schema-specific OFF screen appears. |
 | RES-11 | Restore callback fails after NORMAL persistence | Persisted state is NORMAL; restore_pending remains true; app foreground may proceed; panel shows incomplete restoration rather than confirmed completion. |
-| RES-12 | Restore callback timeout and retry | Callback is cancelled at the deadline, restore_pending remains true and a later startup retries without blocking ordinary startup. |
+| RES-12 | Restore callback timeout and retry | onRestored() is cancelled at its one-second deadline, restore_pending remains true and a later startup retries without blocking ordinary startup. |
 | RES-13 | App update while OFF | MY_PACKAGE_REPLACED preserves OFF and does not schedule background work. |
 | RES-14 | Uninstall/reinstall | Old records are not restored. A fresh successful installation initializes NORMAL with a new installation identity. |
 
@@ -188,7 +192,7 @@ Additional recovery guard: INIT-16 verifies the Section 4.10 unsupported-AckJour
 | PRO-05 | Correlation mismatch | Wrong command_id/query_id cannot satisfy a pending request or update its latest-request reachability. |
 | PRO-06 | Duplicate TURN_OFF | Operation remains idempotent. Failed OFF persistence is retried even when the runtime latch is already closed. |
 | PRO-07 | State revision ordering | Delayed lower revisions/sequences are ignored within an installation identity. Timestamps never determine ordering. |
-| PRO-08 | Identity change | Unfamiliar installation identity requires correlated REPORT_STATE verification. PROVISIONAL, ORDERING_UNCONFIRMED and NOT_ESTABLISHED responses cannot trigger identity adoption. |
+| PRO-08 | Identity change and first contact | An unfamiliar ID in COMMAND_ACK or UNSOLICITED_STATE requires correlated REPORT_STATE verification. A valid authoritative STATE_REPORT answering the panel's own query is itself verification. Non-authoritative responses cannot trigger adoption. |
 | PRO-09 | Provisional acknowledgement | ack_sequence is null and ack_sequence_durable is false. Panel may show diagnostic/last-reported information but cannot confirm OFF/NORMAL or adopt identity/order from it. |
 | PRO-10 | Journal unaligned | journal_aligned=false maps to ORDERING_UNCONFIRMED. This takes precedence over PROVISIONAL. Readable state is shown as Last reported; no manual override clears the condition. |
 | PRO-11 | Storage unavailable/unsupported GateRecord | Panel derives NOT_ESTABLISHED. Unsupported GateRecord maps to UNSUPPORTED_SCHEMA and displays the update-required guidance. |
@@ -202,7 +206,17 @@ Additional recovery guard: INIT-16 verifies the Section 4.10 unsupported-AckJour
 | PRO-19 | Receipt with concurrent state change | Receipt-only clearing does not cause a redundant unsolicited report; an independent fingerprint change remains eligible. |
 | PRO-20 | Unsolicited coalescing | Exact fingerprint and 60-second coalescing/5-second flood-guard behavior match Section 4.14. Failed restore result bypasses the 60-second window but not the flood guard. |
 | PRO-21 | Primary status precedence | UNSUPPORTED_SCHEMA, STATE_UNAVAILABLE, IDENTITY_CHANGED_ORDERING_UNCONFIRMED, UNFAMILIAR_INSTALLATION_ID and incomplete/failed transition statuses follow Section 4.7 order. |
-| PRO-22 | Last reported presentation | Non-authoritative readable state is never displayed as confirmed OFF or NORMAL. The panel uses Last reported and shows the separate authority/reachability indicators. |
+| PRO-22 | Last reported presentation | Non-authoritative readable state is never displayed as confirmed OFF or NORMAL. When no higher primary status applies, Last reported is the fallback primary status; authority and reachability remain separate. |
+| PRO-23 | First correlated STATE_REPORT from a new app | The app's first valid authoritative STATE_REPORT answering the panel's own REPORT_STATE query counts as identity verification; no redundant second query is sent. |
+| PRO-24 | Panel rebind | A valid receipt-free REPORT_STATE from a new panel_instance_id changes PanelBindingRecord; an old/superseded instance cannot clear receipts. |
+| PRO-25 | Panel reinstall | A reinstalled panel generates a new panel_instance_id, rebinds on its first receipt-free query, records a pending recovery event before receipt, and cannot clear events it has not observed. |
+| PRO-26 | Query-time writes | Instrument record writes and prove REPORT_STATE writes occur only for a changed/new binding, a valid matching receipt, or expiry of a pending recovery event. Ordinary reads perform no record write. |
+| PRO-27 | Scheduled refresh while active | Panel refreshes installed apps every five minutes while active. |
+| PRO-28 | No polling while inactive | No periodic REPORT_STATE is dispatched while the panel is inactive. |
+| PRO-29 | Identity-verification throttle | At most one identity-verification query per app is dispatched in each five-second interval; ordinary scheduled refresh remains separately governed as specified. |
+| PRO-30 | Single-slot recovery event severity | New event replaces the pending event only when severity is equal or higher; a lower-severity event cannot displace a warning or alarm. |
+| PRO-31 | Recovery event 30-day expiry | Verify exact 30-day retention boundary for warning/alarm events and confirm only pending event fields clear. |
+| PRO-32 | Clock change and expiry-on-query | Move device wall clock forward/backward across the retention interval and query after an inactive period; expiry is evaluated on REPORT_STATE and does not change state, identity or revision. |
 
 **Acceptance:** the full response field contract and all Section 4 enum values are tested for required/null applicability. Tests include valid and invalid correlated responses, unsolicited responses, delayed responses, duplicate commands and identity changes. No display test passes if it conflates execution-gate closure, persisted state, authority or reachability.
 
@@ -231,6 +245,10 @@ Additional recovery guard: INIT-16 verifies the Section 4.10 unsupported-AckJour
 | REL-17 | operation receiver budget | Measured TURN_OFF processing fits the six-second internal receiver target, including acknowledgement dispatch. The target is measured from BroadcastReceiver.onReceive(). |
 | REL-18 | panel timeout | TURN_OFF and REPORT_STATE each time out at 15 seconds from dispatch. The panel does not automatically resend. |
 | REL-19 | monotonic timing | Retry and operation budgets use monotonic elapsed time rather than wall-clock timestamps. Display timestamps do not drive ordering or timeout calculations. |
+| REL-20 | Force-stop then command-delivery test | Force-stop the participating app, then independently send TURN_OFF and REPORT_STATE. Record whether Android delivers each command on every tested device/OEM; any no-response is treated only as reachability, not state proof. |
+| REL-21 | Journal reservation wait and retry failures | Verify the operation waits at most 500 ms for durable reservation; inject two consecutive reservation-write failures in one process and verify journal_aligned becomes false; a later successful reservation resets the failure counter. |
+| REL-22 | Retry read followed by OFF write | At each retry target, verify a successful valid read is followed by an OFF write attempt. Inject successful reads with failed writes and verify the latch stays closed, persisted state is reported honestly and no confirmed OFF is emitted. |
+| REL-23 | Cold-start GateRecord read performance | On the API 24 low-end reference device, measure initial GateRecord read/decode/integrity validation; p95 must be under 50 ms. |
 
 **Timing acceptance limits from Section 4:**
 
@@ -243,6 +261,7 @@ Additional recovery guard: INIT-16 verifies the Section 4.10 unsupported-AckJour
 | Library cleanup | 2.0 s budget |
 | Activity closure | 500 ms budget |
 | Internal receiver target | 6.0 s from onReceive() |
+| Cold-start GateRecord read/decode/validation | <50 ms p95 on the API 24 low-end reference device |
 | Panel TURN_OFF timeout | 15 s from dispatch |
 | Panel REPORT_STATE timeout | 15 s from dispatch |
 
@@ -250,17 +269,18 @@ The Section 4 worst-case operation budget is 5.0 seconds, leaving one second ins
 
 ## 7.8 Device and Android-version compatibility
 
-**Purpose:** verify Android-specific behavior that mocks cannot establish, particularly backup rules, Direct Boot, process lifecycle, PendingIntent identity and OEM differences.
+**Purpose:** verify Android-specific behavior that mocks cannot establish, particularly backup rules, Direct Boot, process lifecycle, PendingIntent identity and OEM differences. Emulator and physical-device evidence are distinct: an API 24 emulator is acceptable for lifecycle/storage/component tests, but backup/restore and OEM process-management behavior require physical devices.
 
 ### Required API-level coverage
 
 | Coverage point | Required verification |
 |---|---|
-| API 24 (minimum) | Device-protected storage, Application/ContentProvider ordering, protected receiver, managed work gating and legacy fullBackupContent exclusion. |
+| API 24 (minimum) | Emulator may cover device-protected storage, Application/ContentProvider ordering, protected receiver and managed-work lifecycle/gating. A physical API 24 device is required for backup/restore-path and OEM behavior. |
 | API 30 (last API before the API 31 backup-rule boundary) | Legacy backup/restore behavior and target-SDK-dependent rule behavior. |
 | API 31 (backup-rule boundary) | dataExtractionRules behavior for cloud backup and device-to-device transfer; retain fullBackupContent for restored target-31+ apps on API 24–30 devices. |
 | Current supported Android API at release | Full regression suite on the current supported platform release and targetSdkVersion. Record exact API level and build fingerprint. |
-| OEM coverage | At least one non-reference/OEM-customized device to test process management, alarms, background restrictions and restore behavior. |
+| OEM coverage | At least one physical non-reference/OEM-customized device to test process management, alarm delivery/cancellation, background restrictions, backup and restore behavior. |
+| Low-end reference device | API 24, 2 GB RAM, eMMC storage and 10% free storage at test start; use this device for the under-50-ms p95 cold-start GateRecord read target. |
 
 ### Required physical-device scenarios
 
@@ -272,13 +292,14 @@ The Section 4 worst-case operation budget is 5.0 seconds, leaving one second ins
 - App update while OFF.
 - Cloud backup and restore; device-to-device transfer to a second device; verify both gate directories are absent.
 - Direct Boot before user credential unlock.
-- Force-stop and OEM background restriction behavior, recording no-response as reachability rather than state.
+- Force-stop then separately dispatch TURN_OFF and REPORT_STATE; record delivery/non-delivery for each command on every physical device/OEM. Treat no-response only as reachability, never as state proof.
+- Alarm inventory rebuild and cancellation on the physical API 24 reference device and the required OEM device.
 
 ### Backup and device-transfer acceptance
 
 For targetSdkVersion 30 and lower, verify the legacy `fullBackupContent` exclusions. For targetSdkVersion 31 and higher, verify both `fullBackupContent` and `dataExtractionRules` are present and correct. Verify the target-31+ application restored onto an API 24–30 device does not restore either `control-state/` or `initialization-state/`. Verify the same for API 31+ cloud backup and device-to-device transfer. These checks must inspect the restored device's actual app data, not only the merged XML.
 
-**Acceptance:** minimum API 24 and the API 30/31 boundary are physically tested. Current-supported API and OEM tests are repeated for each release. Where a device/API target is unavailable, record BLOCKED and do not describe the matrix as complete.
+**Acceptance:** API 24 emulator coverage is acceptable for lifecycle-only cases. A physical API 24 device is mandatory for backup/restore and OEM-dependent behavior; the API 30/31 backup-rule boundary is physically tested. Current-supported API and OEM tests are repeated for each release. Where a device/API target is unavailable, record BLOCKED and do not describe the matrix as complete.
 
 ## 7.9 Critical release acceptance suite
 
