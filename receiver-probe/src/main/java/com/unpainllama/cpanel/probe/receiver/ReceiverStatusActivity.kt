@@ -10,6 +10,7 @@ import com.unpainllama.cpanel.library.ProbeEventStore
 
 class ReceiverStatusActivity : Activity() {
     private lateinit var statusText: TextView
+    private var resetNotice: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -42,7 +43,12 @@ class ReceiverStatusActivity : Activity() {
         layout.addView(Button(this).apply {
             text = "Reset delivery record"
             setOnClickListener {
-                ProbeEventStore.clear(this@ReceiverStatusActivity)
+                val resetCommitted = ProbeEventStore.clear(this@ReceiverStatusActivity)
+                resetNotice = if (resetCommitted) {
+                    "BASELINE RESET COMMITTED: SharedPreferences.commit() returned true."
+                } else {
+                    "BASELINE UNVERIFIED: SharedPreferences.commit() returned false."
+                }
                 refreshStatus()
             }
         })
@@ -52,6 +58,10 @@ class ReceiverStatusActivity : Activity() {
     }
 
     private fun refreshStatus() {
-        statusText.text = ProbeEventStore.summary(this)
+        statusText.text = listOfNotNull(
+            resetNotice,
+            ProbeEventStore.summary(this),
+            "For persistence evidence, force-stop this package and reopen it before reading the count."
+        ).joinToString("\n\n")
     }
 }
