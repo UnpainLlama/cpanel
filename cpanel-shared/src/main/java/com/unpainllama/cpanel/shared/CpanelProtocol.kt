@@ -10,7 +10,7 @@ object CpanelProtocol {
     const val ACTION_PROTOCOL_RESPONSE = "com.unpainllama.cpanel.action.PROTOCOL_RESPONSE"
 
     const val PROTOCOL_VERSION = 1
-    const val LIBRARY_VERSION = "0.2.0"
+    const val LIBRARY_VERSION = "0.3.0"
 
     const val EXTRA_PROTOCOL_VERSION = "protocol_version"
     const val EXTRA_COMMAND_ID = "command_id"
