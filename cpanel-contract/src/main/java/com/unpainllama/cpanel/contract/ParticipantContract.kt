@@ -14,6 +14,7 @@ data class ParticipantCandidate(
     val receiverExported: Boolean,
     val receiverEnabled: Boolean,
     val applicationEnabled: Boolean,
+    val controlPermissionGranted: Boolean,
     val contractVersion: Int
 )
 
@@ -27,6 +28,7 @@ object ParticipantDiscoveryPolicy {
                     candidate.receiverExported &&
                     candidate.receiverEnabled &&
                     candidate.applicationEnabled &&
+                    candidate.controlPermissionGranted &&
                     candidate.contractVersion == ParticipantContract.SUPPORTED_CONTRACT_VERSION
             }
             .distinctBy(ParticipantCandidate::packageName)

@@ -64,7 +64,7 @@ An app is a discoverable participant when its merged manifest exposes the suppor
 
 ### 2.2 Discovery marker
 
-The shared library contributes an exported manifest receiver with:
+The panel app defines the signature-level CPANEL CONTROL permission as its sole permission owner. Participating apps receive the corresponding uses-permission declaration from the shared library. The shared library contributes an exported manifest receiver with:
 
 - Action: `com.unpainllama.cpanel.action.DISCOVER_PARTICIPANT`
 - Required receiver permission: `com.unpainllama.cpanel.permission.CONTROL`
@@ -84,8 +84,9 @@ A package-manager result is accepted only when all of the following are true:
 1. The receiver belongs to an installed package other than CPANEL itself.
 2. The receiver is enabled and exported.
 3. The receiver requires the exact CPANEL signature permission.
-4. The application is enabled.
-5. The receiver declares the supported marker contract version.
+4. Android has granted that permission to the candidate package, confirming that its signing certificate matches the permission owner.
+5. The application is enabled.
+6. The receiver declares the supported marker contract version.
 
 Results are de-duplicated by package name and sorted by displayed application label, with package name as a stable tie-breaker. The dashboard obtains the user-visible label and icon from Android package metadata.
 

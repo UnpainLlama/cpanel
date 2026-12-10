@@ -11,14 +11,15 @@ class ParticipantDiscoveryPolicyTest {
         receiverExported: Boolean = true,
         receiverEnabled: Boolean = true,
         applicationEnabled: Boolean = true,
+        controlPermissionGranted: Boolean = true,
         contractVersion: Int = ParticipantContract.SUPPORTED_CONTRACT_VERSION
     ) = ParticipantCandidate(
         packageName, label, receiverPermission, receiverExported,
-        receiverEnabled, applicationEnabled, contractVersion
+        receiverEnabled, applicationEnabled, controlPermissionGranted, contractVersion
     )
 
     @Test
-    fun acceptsOnlyEnabledExportedCompatibleParticipants() {
+    fun acceptsOnlyEnabledExportedSignedCompatibleParticipants() {
         val accepted = ParticipantDiscoveryPolicy.filter(
             listOf(
                 candidate("com.example.good", "Good"),
@@ -26,6 +27,7 @@ class ParticipantDiscoveryPolicyTest {
                 candidate("com.example.disabled-receiver", receiverEnabled = false),
                 candidate("com.example.disabled-app", applicationEnabled = false),
                 candidate("com.example.wrong-permission", receiverPermission = "android.permission.INTERNET"),
+                candidate("com.example.wrong-signature", controlPermissionGranted = false),
                 candidate("com.example.old-contract", contractVersion = 0)
             ),
             "com.unpainllama.cpanel.app"

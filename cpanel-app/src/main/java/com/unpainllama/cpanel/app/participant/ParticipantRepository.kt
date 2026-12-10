@@ -30,6 +30,10 @@ class ParticipantRepository(private val context: Context) {
                 receiverExported = receiver.exported,
                 receiverEnabled = receiver.enabled,
                 applicationEnabled = applicationInfo.enabled,
+                controlPermissionGranted = packageManager.checkPermission(
+                    ParticipantContract.CONTROL_PERMISSION,
+                    receiver.packageName
+                ) == PackageManager.PERMISSION_GRANTED,
                 contractVersion = receiver.metaData?.getInt(
                     ParticipantContract.META_CONTRACT_VERSION,
                     -1
@@ -49,12 +53,12 @@ class ParticipantRepository(private val context: Context) {
             )
         }
 
-        val permissionGranted = packageManager.checkPermission(
+        val panelPermissionGranted = packageManager.checkPermission(
             ParticipantContract.CONTROL_PERMISSION,
             context.packageName
         ) == PackageManager.PERMISSION_GRANTED
 
-        return ParticipantDiscoverySnapshot(participants, permissionGranted)
+        return ParticipantDiscoverySnapshot(participants, panelPermissionGranted)
     }
 
     private fun queryDiscoveryReceivers(): List<ResolveInfo> {
