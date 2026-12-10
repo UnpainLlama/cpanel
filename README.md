@@ -12,7 +12,7 @@ This is a **transport experiment**, not the production shared library. The recei
 
 ## Build
 
-Prerequisites: JDK 17 and Android SDK Platform 37. The project pins Android Gradle Plugin 9.5.0 and Gradle 9.6.1.
+Prerequisites: JDK 17 and Android SDK Platform 37.2 (API 37). The project pins Android Gradle Plugin 9.5.0 and Gradle 9.6.1.
 
 On macOS/Linux, run:
 
