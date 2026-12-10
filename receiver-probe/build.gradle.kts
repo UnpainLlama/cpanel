@@ -5,7 +5,11 @@ plugins {
 
 android {
     namespace = "com.unpainllama.cpanel.probe.receiver"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
 
     defaultConfig {
         applicationId = "com.unpainllama.cpanel.probe.receiver"
