@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- CPANEL app owns this permission; every participant requests it. -->
+    <uses-permission android:name="com.unpainllama.cpanel.permission.CONTROL" />
+    <application>
+        <receiver
+            android:name="com.unpainllama.cpanel.shared.ParticipantDiscoveryMarkerReceiver"
+            android:enabled="true"
+            android:exported="true"
+            android:permission="com.unpainllama.cpanel.permission.CONTROL">
+            <intent-filter>
+                <action android:name="com.unpainllama.cpanel.action.DISCOVER_PARTICIPANT" />
+            </intent-filter>
+            <meta-data
+                android:name="com.unpainllama.cpanel.PARTICIPANT_CONTRACT_VERSION"
+                android:value="1" />
+        </receiver>
+    </application>
+</manifest>

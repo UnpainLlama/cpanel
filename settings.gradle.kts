@@ -1,8 +1,9 @@
 pluginManagement {
     repositories {
+        // Resolve Gradle plugin markers from their publishing portal first.
+        gradlePluginPortal()
         google()
         mavenCentral()
-        gradlePluginPortal()
     }
 }
 
@@ -14,8 +15,7 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "cpanel-android-prototype"
+rootProject.name = "cpanel-android"
 
-include(":gate-library")
-include(":receiver-probe")
-include(":sender-probe")
+include(":gate-library", ":receiver-probe", ":sender-probe")
+include(":cpanel-contract", ":cpanel-shared", ":cpanel-ui", ":cpanel-app")

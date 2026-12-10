@@ -1,0 +1,1 @@
+-keep class com.unpainllama.cpanel.shared.ParticipantDiscoveryMarkerReceiver { *; }
