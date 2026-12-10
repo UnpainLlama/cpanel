@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="com.unpainllama.cpanel.permission.CONTROL" />
+
+    <queries>
+        <package android:name="com.unpainllama.cpanel.probe.receiver" />
+    </queries>
+
+    <application
+        android:allowBackup="false"
+        android:label="CPANEL Sender Probe"
+        android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <activity
+            android:name=".SenderActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
