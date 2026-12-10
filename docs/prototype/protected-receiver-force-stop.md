@@ -21,7 +21,7 @@ This is only a transport probe. It does not implement GateRecord persistence, th
 
 ## Build and install
 
-Prerequisites: JDK 17 and Android SDK Platform 37.
+Prerequisites: JDK 17 and Android SDK Platform 37.2 (API 37).
 
 Build from the repository root:
 
