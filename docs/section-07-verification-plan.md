@@ -1,6 +1,6 @@
 # Section 7 — Verification Plan and Acceptance Criteria
 
-**Status:** Draft 0.2 — review clarifications and traceability incorporated; execution evidence not yet available  
+**Status:** Draft 0.3 — inventory trust, API contract and Section 3 traceability incorporated; execution evidence not yet available  
 **Platform:** Android, minimum API 24  
 **Normative references:** Section 3 — Shared Library and App Integration Contract; Section 4 — Panel/App Protocol and State Contract
 
@@ -47,6 +47,31 @@ A test is PASS only when the observable result matches every stated acceptance c
 - Pending-work flags remain set until the work and the corresponding flag-clear write both succeed durably.
 - No test may rely on process self-termination as the mechanism that enforces OFF.
 
+
+
+### 7.1.2 Section 3 requirement traceability
+
+Every Section 3 subsection has at least one verification destination. The detailed acceptance criteria remain in the referenced test rows; this table is a navigation matrix, not a substitute for those tests.
+
+| Section 3 requirement | Verification coverage |
+|---|---|
+| 3.1 Scope and invariants | Global invariants in 7.1.1; API-01; RES-02–RES-10; PRO-09–PRO-12. |
+| 3.2 Component responsibilities | INT-01–INT-09; PRO-01–PRO-04; OFF-16. |
+| 3.3 Required app integration | INT-01–INT-09; INT-10–INT-19; OFF-01–OFF-16. |
+| 3.4 Application startup and gate initialization | INT-01–INT-02; INIT-01–INIT-07; INIT-14; API-01. |
+| 3.5 Durable state and process-local latch | API-01; REL-01–REL-03; REL-08; REL-22. |
+| 3.6 Persisted storage ownership and recovery | INIT-01–INIT-18; REC-01–REC-16; REL-05, REL-07, REL-12. |
+| 3.7 Gate enforcement and adapters | OFF-01–OFF-28; INT-11–INT-13; REL-02–REL-03. |
+| 3.8 TURN_OFF execution | PRO-01, PRO-06, PRO-13; REL-01–REL-03, REL-07–REL-08, REL-16–REL-17, REL-22. |
+| 3.9 App callbacks and cleanup | OFF-13–OFF-14; RES-11–RES-12; REL-13–REL-14; API-06. |
+| 3.10 Activities and OFF screen | OFF-15; OFF-21–OFF-24; REL-15. |
+| 3.11 Validated restoration | RES-01–RES-12; PRO-20; REL-04, REL-13. |
+| 3.12 Startup retries and app update | INIT-02, INIT-09, INIT-13; OFF-14; REL-02–REL-04, REL-09, REL-11–REL-12, REL-16. |
+| 3.13 Messaging integration placeholder | Future scope only; no FCM-specific current-release acceptance test is required until messaging integration is promoted from placeholder to implementation scope. Existing routed messaging entry points are covered by OFF-09/OFF-16. |
+| 3.14 API and ownership boundary | API-01–API-06; OFF-17–OFF-28; PRO-02, PRO-04, PRO-18. |
+| 3.15 Static analysis and runtime validation | INT-10–INT-19; OFF-01–OFF-16; RES-02–RES-08. |
+| 3.16 Explicit limitations | OFF-16, OFF-19; REL-10, REL-20; 7.8 physical-device scenarios. |
+| 3.17 Section 3 review checklist | Aggregate evidence from INT, INIT, OFF, RES, PRO, REL and 7.8; source/build reconciliation remains blocked until those project files exist. |
 ## 7.2 Integration and packaging
 
 **Purpose:** prove that each app is actually wired to the shared library and that Android enforces the intended package boundary.
@@ -75,6 +100,19 @@ A test is PASS only when the observable result matches every stated acceptance c
 
 **Acceptance:** every participating app passes the positive integration tests and the negative permission/process checks. A source manifest inspection alone is insufficient; INT-03 and INT-09 use the final merged manifest from the packaged APK.
 
+
+
+### 7.2.1 Public Kotlin API contract
+
+| Test ID | Scenario | Required result |
+|---|---|---|
+| API-01 | `isOff()` and `snapshot()` after OFF write failure | Inject failure of the OFF state write while the last trustworthy GateRecord remains NORMAL. `isOff()` returns true and `snapshot()` returns `executionGateClosed = true`, `persistedState = NORMAL`, and the trustworthy storage result. Both accessors are synchronous, non-blocking and perform no I/O. No output claims durable OFF. |
+| API-02 | Blank command ID | Call `turnOff("")` and a whitespace-only command ID. Each throws `IllegalArgumentException` before any GateRecord/journal mutation. |
+| API-03 | Blank query and panel instance IDs | Call `reportState` with a blank query ID and with a blank panelInstanceId. Each throws `IllegalArgumentException` before binding, receipt or journal mutation. |
+| API-04 | Blank recovery receipt ID | Supply a blank/whitespace recoveryReceiptId. The call throws `IllegalArgumentException` before receipt or GateRecord mutation. |
+| API-05 | Caller coroutine cancellation | Cancel the caller's coroutine during a suspend operation. `CancellationException` propagates; gate closure and pending-work/durable-state semantics are preserved. |
+| API-06 | Internal deadline cancellation | Force an app callback to exceed its deadline. The library maps its internal cancellation to TIMED_OUT, not caller `CancellationException`; the relevant durable pending flag remains set. |
+
 ## 7.3 Initialization and persisted-record recovery
 
 **Purpose:** verify the device-protected record layout, five-step initialization, per-record schema behavior and Section 4.11 recovery matrix.
@@ -90,14 +128,14 @@ A test is PASS only when the observable result matches every stated acceptance c
 | INIT-07 | Unreadable GateRecord/storage | Gate remains closed. No fabricated NORMAL/OFF confirmation or authoritative identity/order update is produced. Storage-unavailable reporting follows Section 4. |
 | INIT-08 | Unsupported AckJournal with valid GateRecord | Journal remains untouched. GateRecord state remains readable; journal_aligned is false and durable acknowledgement sequence is unavailable. The runtime gate is not closed solely due to this condition. |
 | INIT-09 | Missing/corrupt AckJournal | Journal-loss recovery and installation identity reset follow Section 4.12. The old identity is not used for durable acknowledgements after reset. |
-| INIT-10 | Unsupported PanelBindingRecord | Record remains untouched. The app is treated as unbound; rebind and receipt processing are unavailable until a compatible version runs. |
-| INIT-11 | Missing/corrupt AlarmRegistry compatibility | When GateRecord is valid and supported, rebuild from declaredAlarmInventory() in NORMAL and OFF without changing GateRecord state or identity. In OFF, only supplied identities can be cancelled and proven; any omitted scheduled identity keeps cleanup_pending true until validated-restore reconciliation. |
+| INIT-10 | Missing, corrupt or unsupported PanelBindingRecord | Missing/corrupt records are treated as unbound and a valid receipt-free query can establish binding. Unsupported bytes remain untouched; rebind and receipt processing are unavailable until a compatible version runs. |
+| INIT-11 | Missing/corrupt AlarmRegistry | With a valid supported GateRecord and registered callback, rebuild from the complete declared inventory in either NORMAL or OFF. NORMAL persists it as the scheduling baseline; OFF cancels every declared identity and clears cleanup_pending only after all cancellation and durable writes succeed. |
 | INIT-12 | Unsupported AlarmRegistry | Record remains untouched. Alarm adapter refuses registry-backed scheduling/cancellation. storage_result and journal authority are not changed by this auxiliary-record problem. If OFF, cleanup remains pending and alarm deliveries remain gated. |
 | INIT-13 | Atomic replacement interruption | Inject process death and write failures before, during and after record replacement. A partially written record is never accepted as valid; recovery follows the corresponding record rules. |
 | INIT-14 | Direct Boot | With credential-protected storage unavailable, the library can read the device-protected gate and enforces OFF before protected components execute. |
 | INIT-15 | Backup exclusion | GateRecord, AckJournal, PanelBindingRecord, AlarmRegistry and initialization sentinel are absent after cloud restore and device-to-device transfer. |
 | INIT-16 | Unsupported-journal abort during recovery | With a missing or corrupt GateRecord and an unsupported AckJournal, recovery leaves journal bytes untouched, does not mint or adopt a new identity, closes the gate and reports storage_result = UNAVAILABLE. |
-| INIT-17 | AlarmRegistry inventory rebuild in NORMAL and OFF | Missing/corrupt registry is rebuilt from declaredAlarmInventory() in both persisted states. NORMAL persists identities without cancelling them; OFF immediately attempts cancellation for all supplied identities. |
+| INIT-17 | AlarmRegistry inventory rebuild in NORMAL and OFF | Missing/corrupt registry is rebuilt from declaredAlarmInventory() after callback registration in both states. NORMAL persists the trusted inventory as scheduling baseline; OFF cancels all declared identities and clears cleanup_pending after successful cancellation and durable flag/registry writes. |
 | INIT-18 | AlarmRegistry across journal-loss identity reset | A valid registry is unchanged when journal loss resets GateRecord installation_id; there is no registry rebind or registry identity field. |
 
 **Acceptance:** every GateRecord/sentinel combination in Section 4.11 is covered individually by REC-01 through REC-16. Record-level compatibility tests verify bytes before and after the operation to prove unsupported records were left untouched. INIT-15 must be run on actual supported Android backup/restore paths, not only by inspecting XML rules.
@@ -110,7 +148,7 @@ Every row in the normative Section 4.11 matrix has a distinct test ID. The expec
 |---|---|---|---|
 | REC-01 | Valid, supported | INITIALIZING | Preserve GateRecord and matching journal; complete sentinel flip to INITIALIZED. |
 | REC-02 | Valid, supported | INITIALIZED | Use GateRecord and journal unchanged. |
-| REC-03 | Valid, supported | Missing or corrupt | Rebuild sentinel from the valid GateRecord with two-phase write; emit SENTINEL_REBUILT_FROM_VALID_GATE. |
+| REC-03 | Valid, supported | Missing or corrupt | Parameterize as two separate executions: sentinel Missing and sentinel Corrupt. For each, rebuild sentinel from the valid GateRecord with two-phase write and emit SENTINEL_REBUILT_FROM_VALID_GATE. |
 | REC-04 | Valid, supported | Unreadable | Use valid GateRecord; defer sentinel repair and do not change gate identity/state. |
 | REC-05 | Valid, supported | Unsupported schema | Use GateRecord; leave sentinel bytes unchanged. |
 | REC-06 | Missing | INITIALIZING | Confirm journal supported, delete stale journal first, mint new identity, create fresh journal and OFF GateRecord, finish sentinel flip; unsupported journal aborts recovery. |
@@ -119,7 +157,7 @@ Every row in the normative Section 4.11 matrix has a distinct test ID. The expec
 | REC-09 | Missing | Corrupt | Confirm journal supported, delete stale journal first, mint new identity, create fresh journal and OFF GateRecord, repair sentinel. |
 | REC-10 | Missing | Unreadable | No initialization or identity adoption; no record mutation; report UNAVAILABLE and defer. |
 | REC-11 | Missing | Unsupported schema | Leave sentinel untouched; do not initialize; gate remains closed and dedicated initialization-format OFF screen appears. |
-| REC-12 | Corrupt | INITIALIZING, INITIALIZED, Missing or Corrupt | With supported journal, delete stale journal first, mint new identity and OFF GateRecord; repair missing/corrupt sentinel, preserve supported INITIALIZED sentinel. |
+| REC-12 | Corrupt | INITIALIZING, INITIALIZED, Missing or Corrupt | Parameterize as four separate executions, one for each listed sentinel condition. With supported journal, delete stale journal first, mint new identity and OFF GateRecord; repair missing/corrupt sentinel and preserve supported INITIALIZED sentinel. |
 | REC-13 | Corrupt | Unreadable | Recover GateRecord to OFF with new identity after supported-journal check; defer sentinel repair. |
 | REC-14 | Corrupt | Unsupported schema | Recover GateRecord to OFF with new identity after supported-journal check; leave unsupported sentinel untouched. |
 | REC-15 | Unreadable | Any sentinel condition | Do not infer or mutate records; keep gate closed and defer. |
@@ -139,15 +177,7 @@ Additional recovery guard: INIT-16 verifies the Section 4.10 unsupported-AckJour
 | OFF-04 | AlarmManager registration | AlarmRegistry entry is durably written before scheduling. A registry-write failure returns REGISTRY_WRITE_FAILED to the caller and prevents platform scheduling. Stable identities reproduce the same cancellation token after process death. |
 | OFF-05 | AlarmManager OFF cancellation | Registered alarms are cancelled. Entries are removed only after successful cancellation. Repeated cancellation is harmless. |
 | OFF-06 | AlarmManager interruption | Kill the process after platform cancellation but before registry update. Retry repeats cancellation and eventually durably clears the registry and pending flag. |
-| OFF-07 | AlarmRegistry unavailable/unsupported | No untracked alarm is scheduled. While OFF, alarm delivery cannot run or reschedule app work; cleanup remains incomplete until supported reconciliation can occur. |
-| OFF-17 | Missing/corrupt AlarmRegistry rebuild | Rebuild from declaredAlarmInventory() in NORMAL and OFF. In NORMAL preserve identities without cancellation; in OFF immediately attempt cancellation and durably remove each successful cancellation. |
-| OFF-18 | OFF inventory declaration safety | Invoke declaredAlarmInventory() while OFF; prove it is deterministic/side-effect-free and starts no background work or I/O. Its elapsed time is included in the two-second cleanup budget. |
-| OFF-19 | Unprovable AlarmRegistry inventory gap | Omit a previously scheduled legacy identity from the supplied inventory. After one bounded cancellation attempt cleanup_pending remains true, the panel shows CLEANUP_INCOMPLETE, alarm delivery remains gated and startup does not loop; only validated-restore reconciliation may clear the flag. |
-| OFF-20 | Registry-write failure surfaced | Force the AlarmRegistry write to fail and assert the caller receives REGISTRY_WRITE_FAILED and AlarmManager scheduling is not invoked. |
-| OFF-21 | Ordinary OFF-screen wording | An app persisted OFF and entered through an unqualified launch shows the library-owned screen explaining that only a deliberate launcher launch restores NORMAL; no secondary restore action is present. |
-| OFF-22 | Storage-unavailable OFF-screen wording | An unreadable/unavailable gate displays the exact generic recovery instruction: “Restart the device, or update this app, then try again.” It does not imply a successful restore. |
-| OFF-23 | Unsupported-schema OFF-screen wording | Unsupported GateRecord and unsupported initialization sentinel each display their own exact update-required “do not reinstall” message from Section 4.10/4.11; neither record is changed. |
-| OFF-24 | OFF-screen close removes task | Closing the library-owned OFF screen finishes/removes the app task; the task switcher does not retain an ordinary app activity behind it. |
+| OFF-07 | AlarmRegistry unsupported | Unsupported registry bytes remain untouched and registry-backed scheduling/cancellation is refused. Its failure does not change GateRecord/AckJournal authority; alarm deliveries while OFF remain gated. |
 | OFF-08 | Started/bound services | Service entry and restart paths check the gate before app code. OFF prevents ordinary service work. |
 | OFF-09 | Manifest and dynamic receivers | Receivers check the gate before app logic or follow-up scheduling. Delivery while OFF exits without app work. |
 | OFF-10 | JobScheduler or other app scheduler | Any supported adapter gates execution. Direct unsupported use is detected by lint and rejected from the integration baseline. |
@@ -157,6 +187,18 @@ Additional recovery guard: INIT-16 verifies the Section 4.10 unsupported-AckJour
 | OFF-14 | Cleanup failure/timeout | cleanup_pending remains true; cleanup_result is INCOMPLETE; later startup/command retry repeats cleanup safely. |
 | OFF-15 | Activity registry empty/non-empty | OFF closes all registered activities and removes the app task within the time budget. An empty registry is handled without error. No process-kill API is called. |
 | OFF-16 | Third-party SDK bypass | Known SDK work that cannot be routed through the library is documented as a limitation or disabled/adapted. The test must not claim the library controls unwrapped SDK processes. |
+| OFF-17 | Missing/corrupt AlarmRegistry rebuild | After GateCallbacks registration, rebuild from declaredAlarmInventory() in NORMAL and OFF. In NORMAL persist identities without cancellation; in OFF cancel every declared identity. |
+| OFF-18 | OFF inventory declaration safety | Invoke declaredAlarmInventory() only after GateCallbacks registration while OFF; prove it is deterministic/side-effect-free and starts no background work or I/O. Its elapsed time is included in the two-second cleanup budget. |
+| OFF-19 | Legacy undeclared alarm limitation | Arrange an alarm from an older app version that was never included in the current declaration, then remove/corrupt AlarmRegistry. Verify the library cannot discover/prove cancellation of that legacy identity; after every identity in the trusted current inventory is cancelled and writes are durable, cleanup_pending clears rather than remaining stuck. Record the legacy identity as outside the guarantee. |
+| OFF-20 | Registry-write failure surfaced | Force the AlarmRegistry write to fail and assert the caller receives REGISTRY_WRITE_FAILED and AlarmManager scheduling is not invoked. |
+| OFF-21 | Ordinary OFF-screen wording | An app persisted OFF and entered through an unqualified launch shows the library-owned screen explaining that only a deliberate launcher launch restores NORMAL; no secondary restore action is present. |
+| OFF-22 | Storage-unavailable OFF-screen wording | An unreadable/unavailable gate displays the exact generic recovery instruction: “Restart the device, or update this app, then try again.” It does not imply a successful restore. |
+| OFF-23 | Unsupported-schema OFF-screen wording | Unsupported GateRecord and unsupported initialization sentinel each display their own exact update-required “do not reinstall” message from Section 4.10/4.11; neither record is changed. |
+| OFF-24 | OFF-screen close removes task | Closing the library-owned OFF screen finishes/removes the app task; the task switcher does not retain an ordinary app activity behind it. |
+| OFF-25 | Symmetric inventory trust and OFF completion | Rebuild a missing/corrupt registry in NORMAL and OFF. NORMAL persists the validated inventory as the scheduling baseline without setting cleanup_pending. OFF cancels every declared identity; after all cancellations and durable registry/pending-flag writes succeed, cleanup_pending clears and cleanup_result is COMPLETE while persisted_state remains OFF. |
+| OFF-26 | Registration outside declared inventory | Attempt to schedule an identity not present in the validated inventory. Adapter returns IDENTITY_NOT_DECLARED and does not invoke AlarmManager. |
+| OFF-27 | Inventory unavailable is not empty | Attempt registry rebuild/scheduling before callback registration and with declaredAlarmInventory() throwing/returning invalid data. Treat inventory as unavailable, never as an empty set; return INVENTORY_UNAVAILABLE, refuse scheduling and report incomplete cleanup while OFF. |
+| OFF-28 | PendingIntent identity round-trip | Round-trip and cancel each supported PendingIntent kind. Verify requestCode and all Intent filter identity fields including identifier; identifier is null for API 24–28 and exact from API 29 onward. Cancellation reconstructs the same token and leaves distinct identities untouched. |
 
 **Acceptance:** while OFF, no test-managed entry point invokes app background logic or schedules replacement work. A callback/cleanup failure remains visible through the durable pending flags. The test report distinguishes successful cancellation from a delivery that was merely blocked by the runtime gate.
 
