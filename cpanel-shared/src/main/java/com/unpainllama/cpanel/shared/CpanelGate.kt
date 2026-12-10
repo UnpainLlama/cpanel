@@ -3,6 +3,7 @@ package com.unpainllama.cpanel.shared
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -30,19 +31,39 @@ object CpanelGate : BackgroundGate {
     @Volatile private var callbacks: GateCallbacks? = null
     @Volatile private var runtimeGateClosed = true
     @Volatile private var storePackageName: String? = null
+    @Volatile private var initializationError: String? = null
 
     internal fun initialize(context: Context) {
         try {
-            val newStore = GateRecordStore(context.applicationContext)
+            val newStore = GateRecordStore(context)
             val stored = newStore.initialize()
             store = newStore
+            initializationError = newStore.lastFailure
             runtimeGateClosed = stored.storageResult != StorageResult.AVAILABLE ||
                 stored.record?.state != PersistedState.NORMAL
-        } catch (_: Exception) {
+            if (initializationError != null) {
+                Log.e(TAG, "Gate storage initialized with a failure: $initializationError")
+            }
+        } catch (error: Exception) {
             // Initialization uncertainty is a closed gate, never an app crash
             // that allows foreground/background code to proceed unchecked.
+            initializationError = error.javaClass.simpleName + ": " +
+                (error.message ?: "No exception message")
+            Log.e(TAG, "Gate storage initialization failed", error)
             store = null
             runtimeGateClosed = true
+        }
+    }
+
+    internal fun diagnosticDetails(): String {
+        val current = snapshot()
+        val failure = initializationError ?: store?.lastFailure
+        return buildString {
+            append("persistedState=").append(current.persistedState)
+            append("; storageResult=").append(current.storageResult)
+            append("; executionGateClosed=").append(current.executionGateClosed)
+            append("; initialized=").append(current.initialized)
+            append("; storageDiagnostic=").append(failure ?: "none")
         }
     }
 
@@ -441,4 +462,5 @@ object CpanelGate : BackgroundGate {
             .put("panel_instance_id", nullableString(stored?.panelInstanceId))
             .put("acknowledged_at", System.currentTimeMillis())
     }
+    private const val TAG = "CpanelGate"
 }
