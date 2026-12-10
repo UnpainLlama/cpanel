@@ -20,8 +20,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Apps
-import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CardDefaults
@@ -187,7 +186,7 @@ private fun OverviewHeader(appCount: Int, isRefreshing: Boolean) {
                 )
             }
             if (isRefreshing) CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
-            else Icon(Icons.Default.Apps, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(30.dp))
+            else AppGridGlyph(modifier = Modifier.size(30.dp), tint = MaterialTheme.colorScheme.primary)
         }
         Text(
             "Apps that include the CPANEL shared library appear here automatically.",
@@ -239,7 +238,7 @@ private fun ParticipantCard(participant: InstalledParticipant, onClick: () -> Un
                         .background(MaterialTheme.colorScheme.surface),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Default.Apps, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    AppGridGlyph(modifier = Modifier.size(22.dp), tint = MaterialTheme.colorScheme.primary)
                 }
             }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -269,7 +268,7 @@ private fun ParticipantCard(participant: InstalledParticipant, onClick: () -> Un
                 }
             }
             Icon(
-                Icons.Default.ChevronRight,
+                Icons.Default.KeyboardArrowRight,
                 contentDescription = "Open " + participant.label,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -285,7 +284,7 @@ private fun EmptyState(isSearchResult: Boolean, isRefreshing: Boolean) {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Icon(Icons.Default.Apps, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(38.dp))
+        AppGridGlyph(modifier = Modifier.size(38.dp), tint = MaterialTheme.colorScheme.primary)
         Text(
             if (isSearchResult) "No matching apps" else "No participating apps found",
             style = MaterialTheme.typography.titleMedium,
@@ -297,6 +296,30 @@ private fun EmptyState(isSearchResult: Boolean, isRefreshing: Boolean) {
             else -> "Install an app that includes the CPANEL shared library. It will appear here automatically; no manual app registration is required."
         }
         Text(message, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+@Composable
+private fun AppGridGlyph(
+    modifier: Modifier = Modifier,
+    tint: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.primary
+) {
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        repeat(3) {
+            Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                repeat(3) {
+                    Box(
+                        modifier = Modifier.size(5.dp)
+                            .clip(RoundedCornerShape(1.dp))
+                            .background(tint)
+                    )
+                }
+            }
+        }
     }
 }
 
