@@ -9,10 +9,11 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class GateCallbackRunnerTest {
     @Test
@@ -127,8 +128,10 @@ class GateCallbackRunnerTest {
         val runner = GateCallbackRunner(executor, callbackDeadlineMillis = 100L)
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
+        val invocationCount = AtomicInteger()
         runner.register(callbacks(
             inventory = {
+                invocationCount.incrementAndGet()
                 entered.countDown()
                 release.await()
                 setOf(alarm("late"))
@@ -140,10 +143,13 @@ class GateCallbackRunnerTest {
         try {
             assertNull(runner.declaredAlarmInventory(40L))
             assertTrue(entered.await(1L, TimeUnit.SECONDS))
-            // There is no queue and no replacement thread while the timed-out
-            // non-suspending app function still occupies the bounded worker.
+            // A second request may wait in the single bounded queue slot, but
+            // is removed when its own deadline expires. The active callback
+            // keeps the one worker occupied and is not replaced.
             assertNull(runner.declaredAlarmInventory(40L))
-            assertTrue(runner.lastFailure.orEmpty().contains("busy"))
+            assertEquals(1, invocationCount.get())
+            assertEquals(0, executor.queue.size)
+            assertTrue(runner.lastFailure.orEmpty().contains("deadline"))
         } finally {
             release.countDown()
             executor.shutdownNow()
@@ -182,7 +188,7 @@ class GateCallbackRunnerTest {
         1,
         0L,
         TimeUnit.MILLISECONDS,
-        SynchronousQueue(),
+        ArrayBlockingQueue(1),
         { runnable -> Thread(runnable, "GateCallbackRunnerTest").apply { isDaemon = true } },
         ThreadPoolExecutor.AbortPolicy()
     )
