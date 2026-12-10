@@ -9,6 +9,7 @@ on:
   pull_request:
     branches:
       - main
+      - "prototype/**"
   workflow_dispatch:
 
 permissions:
